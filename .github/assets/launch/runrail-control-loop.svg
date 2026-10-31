@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="860" viewBox="0 0 1600 860">
+  <defs>
+    <linearGradient id="rail" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#f4d6a2"/>
+      <stop offset=".65" stop-color="#b7f47d"/>
+      <stop offset="1" stop-color="#b7f47d"/>
+    </linearGradient>
+  </defs>
+  <rect width="1600" height="860" rx="30" fill="#090b0a"/>
+  <path d="M78 115 H1522" stroke="#f2f1e9" stroke-opacity=".12"/>
+  <text x="88" y="78" fill="#b7f47d" font-family="Menlo, monospace" font-size="17" letter-spacing="3">THE SHARED CONTROL LOOP</text>
+  <text x="88" y="190" fill="#f2f1e9" font-family="Avenir Next, sans-serif" font-size="54" font-weight="600" letter-spacing="-1.5">Every run stays reviewable.</text>
+  <text x="90" y="237" fill="#969d95" font-family="Menlo, monospace" font-size="17">Same intent. Explicit boundaries. A record you can inspect.</text>
+
+  <path d="M145 438 H1455" stroke="#f2f1e9" stroke-opacity=".2" stroke-width="3"/>
+  <path d="M145 438 H1455" stroke="url(#rail)" stroke-width="3"/>
+
+  <g>
+    <circle cx="190" cy="438" r="12" fill="#f4d6a2"/>
+    <text x="145" y="368" fill="#f4d6a2" font-family="Menlo, monospace" font-size="16" letter-spacing="2">01 / BOUND</text>
+    <text x="145" y="500" fill="#f2f1e9" font-family="Avenir Next, sans-serif" font-size="25" font-weight="600">Workspace policy</text>
+    <text x="145" y="545" fill="#969d95" font-family="Menlo, monospace" font-size="16">
+      <tspan x="145" dy="0">Paths, sensitive files,</tspan>
+      <tspan x="145" dy="26">environment, and timeouts.</tspan>
+    </text>
+  </g>
+  <g>
+    <circle cx="590" cy="438" r="12" fill="#f4d6a2"/>
+    <text x="545" y="368" fill="#f4d6a2" font-family="Menlo, monospace" font-size="16" letter-spacing="2">02 / ASK</text>
+    <text x="545" y="500" fill="#f2f1e9" font-family="Avenir Next, sans-serif" font-size="25" font-weight="600">Approval</text>
+    <text x="545" y="545" fill="#969d95" font-family="Menlo, monospace" font-size="16">
+      <tspan x="545" dy="0">Sensitive actions wait for</tspan>
+      <tspan x="545" dy="26">an explicit decision.</tspan>
+    </text>
+  </g>
+  <g>
+    <circle cx="990" cy="438" r="12" fill="#f4d6a2"/>
+    <text x="945" y="368" fill="#f4d6a2" font-family="Menlo, monospace" font-size="16" letter-spacing="2">03 / VERIFY</text>
+    <text x="945" y="500" fill="#f2f1e9" font-family="Avenir Next, sans-serif" font-size="25" font-weight="600">Checks and repair</text>
+    <text x="945" y="545" fill="#969d95" font-family="Menlo, monospace" font-size="16">
+      <tspan x="945" dy="0">Run a command or test, then</tspan>
+      <tspan x="945" dy="26">repair within a hard limit.</tspan>
+    </text>
+  </g>
+  <g>
+    <circle cx="1410" cy="438" r="13" fill="#b7f47d"/>
+    <text x="1340" y="368" fill="#b7f47d" font-family="Menlo, monospace" font-size="16" letter-spacing="2">04 / RECORD</text>
+    <text x="1338" y="500" fill="#f2f1e9" font-family="Avenir Next, sans-serif" font-size="25" font-weight="600">Evidence</text>
+    <text x="1338" y="545" fill="#969d95" font-family="Menlo, monospace" font-size="16">
+      <tspan x="1338" dy="0">Steps, digests, and results.</tspan>
+      <tspan x="1338" dy="26">No prompts, code, or keys.</tspan>
+    </text>
+  </g>
+
+  <rect x="88" y="700" width="1424" height="88" rx="12" fill="#121613" stroke="#f2f1e9" stroke-opacity=".13"/>
+  <circle cx="122" cy="744" r="6" fill="#b7f47d"/>
+  <text x="148" y="751" fill="#f2f1e9" font-family="Menlo, monospace" font-size="16">Local processes use your user's permissions. Add an OS, container, or VM sandbox for hostile code.</text>
+  <text x="88" y="826" fill="#969d95" font-family="Menlo, monospace" font-size="14" letter-spacing="1">RUNRAIL / POLICY IS EXPLICIT AT EACH BOUNDARY</text>
+</svg>

@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
+  <defs>
+    <linearGradient id="shade" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#080a09" stop-opacity=".97"/>
+      <stop offset=".56" stop-color="#080a09" stop-opacity=".78"/>
+      <stop offset="1" stop-color="#080a09" stop-opacity=".08"/>
+    </linearGradient>
+    <filter id="soft" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="12"/>
+    </filter>
+  </defs>
+  <image href="runrail-cover.png" width="1200" height="630" preserveAspectRatio="xMidYMid slice"/>
+  <rect width="1200" height="630" fill="url(#shade)"/>
+  <path d="M78 525 H1120" stroke="#b7f47d" stroke-opacity=".52" stroke-width="2"/>
+  <circle cx="1110" cy="525" r="11" fill="#b7f47d" opacity=".55" filter="url(#soft)"/>
+  <circle cx="1110" cy="525" r="4" fill="#b7f47d"/>
+  <image href="runrail-mark.png" x="82" y="76" width="70" height="70"/>
+  <text x="176" y="120" fill="#b7f47d" font-family="Avenir Next, sans-serif" font-size="19" font-weight="600" letter-spacing="3">RUNRAIL / 0.2.0</text>
+  <text x="82" y="300" fill="#f2f1e9" font-family="Avenir Next, sans-serif" font-size="68" font-weight="600" letter-spacing="-2">One harness.</text>
+  <text x="82" y="388" fill="#f2f1e9" font-family="Avenir Next, sans-serif" font-size="68" font-weight="600" letter-spacing="-2">Every coding agent.</text>
+  <text x="86" y="468" fill="#969d95" font-family="Menlo, monospace" font-size="18" letter-spacing="1.5">LOCAL-FIRST CONTROL  /  VERIFIABLE WORK</text>
+  <text x="86" y="574" fill="#f2f1e9" font-family="Menlo, monospace" font-size="15" letter-spacing="1">github.com/TechDev009/runrail</text>
+</svg>

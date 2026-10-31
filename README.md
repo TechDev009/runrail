@@ -1,17 +1,18 @@
 <p align="center">
-  <img src=".github/assets/runrail.png" alt="Runrail" width="88">
+  <img src="https://raw.githubusercontent.com/TechDev009/runrail/main/.github/assets/launch/runrail-social-preview.png" alt="Runrail - one harness for every coding agent" width="100%">
 </p>
 
 <h1 align="center">Runrail</h1>
 
-<p align="center"><b>Verified agent runs, on rails.</b><br>
-A local-first engine for coding agents: its own agent loop, or the coding tools you already use,<br>
-behind one set of approvals, workspace rules, verification, and evidence.</p>
+<p align="center">
+  <strong>One harness. Every coding agent.</strong><br>
+  Agent work, kept on rails.
+</p>
 
 <p align="center">
   <a href="https://github.com/TechDev009/runrail/actions/workflows/ci.yml"><img src="https://github.com/TechDev009/runrail/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="https://github.com/TechDev009/runrail/releases/latest"><img src="https://img.shields.io/github/v/release/TechDev009/runrail?label=release" alt="Latest release"></a>
-  <a href="https://bun.sh"><img src="https://img.shields.io/badge/Bun-%3E%3D1.3-000?logo=bun" alt="Bun >= 1.3"></a>
+  <a href="https://bun.sh"><img src="https://img.shields.io/badge/Bun-%3E%3D1.3-000?logo=bun" alt="Bun 1.3 or newer"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-blue.svg" alt="AGPL-3.0"></a>
 </p>
 
@@ -23,248 +24,249 @@ behind one set of approvals, workspace rules, verification, and evidence.</p>
   <a href="CHANGELOG.md">Changelog</a>
 </p>
 
----
+Runrail is a local-first harness for coding agents. Use its native agent loop or
+the coding tools you already run, with explicit workspace policy, approvals,
+verification, and content-free run evidence around the work.
 
-Runrail runs coding agents on your own machine. Give it a repository and a task, choose who does
-the work, and every run stays inside the same rails:
+## Watch the demo
 
-- **One engine, many agents.** Runrail's native loop runs on OpenAI, Anthropic, xAI, Gemini,
-  OpenRouter, DeepSeek, Groq, and over 30 more providers known by name, or any OpenAI- or
-  Anthropic-compatible server. It also drives Claude Code, Codex, GitHub Copilot, Pi, OpenCode,
-  Gemini CLI, and Goose through their own protocols.
-- **Your accounts stay yours.** Coding tools sign in with their own logins. API keys are
-  referenced by environment name or kept in the system keychain, and never reach arguments,
-  events, logs, or evidence.
-- **Approvals and workspace rules that fail closed.** Edits and commands ask first unless you say
-  otherwise. Paths cannot leave the workspace, credential files stay unreadable, and commands run
-  with explicit arguments, a filtered environment, and a timeout.
-- **Verify and repair.** After a turn, run a check, the tests, or your own command, and let the
-  agent fix what fails within a bounded number of attempts.
-- **Evidence without content.** A run leaves a record of what happened: steps, digests, and
-  verification results, without prompts, code, or keys.
-- **Built to embed.** A CLI, an authenticated local control server (what the
-  [desktop app](https://github.com/TechDev009/runrail-desktop) drives), an MCP server, and a
-  TypeScript library.
+<p align="center">
+  <a href="https://raw.githubusercontent.com/TechDev009/runrail/main/.github/assets/launch/runrail-demo.mp4">
+    <img src="https://raw.githubusercontent.com/TechDev009/runrail/main/.github/assets/launch/runrail-demo-poster.png" alt="Watch the 30-second Runrail demo" width="100%">
+  </a><br>
+  <a href="https://raw.githubusercontent.com/TechDev009/runrail/main/.github/assets/launch/runrail-demo.mp4">Watch the 30-second demo (MP4)</a>
+</p>
+
+The clip shows the real Runrail backend and provider registries and a successful
+local deterministic replay. The replay needs no provider credentials.
+
+## A look inside
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/TechDev009/runrail/main/.github/assets/launch/runrail-backends.png" alt="Runrail backend registry" width="49%">
+  <img src="https://raw.githubusercontent.com/TechDev009/runrail/main/.github/assets/launch/runrail-providers.png" alt="Runrail provider ownership" width="49%">
+</p>
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/TechDev009/runrail/main/.github/assets/launch/runrail-control-loop.png" alt="Runrail workspace policy, approvals, verification, and evidence flow" width="100%">
+</p>
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/TechDev009/runrail/main/.github/assets/launch/runrail-replay.png" alt="Successful deterministic replay from the Runrail CLI" width="100%">
+</p>
 
 ## Install
 
-On macOS or Linux:
+Runrail requires Git. The npm and Bun packages require Bun 1.3 or newer on your
+PATH. macOS and Linux release builds are also available from GitHub.
 
-```sh
-curl -fsSL https://github.com/TechDev009/runrail/releases/latest/download/install.sh | sh
-```
+    # macOS or Linux release installer
+    curl -fsSL https://github.com/TechDev009/runrail/releases/latest/download/install.sh | sh
 
-It downloads the `runrail` executable for your machine, checks it against the release's
-`SHA256SUMS.txt`, and puts it in `~/.local/bin`, without sudo. Pass `sh -s -- --dir <folder>` for
-another folder or `--version <version>` for another release. Other ways to install it:
+    # npm or Bun global install
+    npm install --global runrail
+    bun add --global runrail
 
-| How | Command | Needs |
-| --- | --- | --- |
-| Homebrew | `brew install TechDev009/runrail/runrail` | |
-| npm or Bun | `npm install -g runrail` or `bun add -g runrail` | macOS or Linux, with [Bun](https://bun.sh) 1.3 or newer on your PATH, which runs it |
-| By hand | `runrail-<version>-<platform>.tar.gz` from [Releases](https://github.com/TechDev009/runrail/releases) | |
-| Windows (experimental) | `runrail-<version>-windows-x64.zip` from [Releases](https://github.com/TechDev009/runrail/releases) | |
-
-Runrail also needs git. For Claude Code to ask before it edits a file or runs a command, Runrail
-needs Anthropic's Claude Agent SDK, which it never ships; `runrail sdk install` downloads it from
-npm after asking you (see [the command line reference](docs/cli.md#the-claude-agent-sdk)).
-
-To run it from a checkout, where `bun run src/cli.ts` takes the same arguments as `runrail`:
-
-```sh
-git clone https://github.com/TechDev009/runrail.git
-cd runrail
-bun install
-```
+Windows builds are experimental. See [Releases](https://github.com/TechDev009/runrail/releases)
+for the current platform artifacts.
 
 ## Quick start
 
-Run a task with Claude Code doing the work, through your own Claude Code login:
+Runrail can use a provider API key referenced by environment variable. Set
+OPENAI_API_KEY in your shell, then replace MODEL_ID with a model available to
+your account:
 
-```sh
-runrail run --backend claude-code --cwd ~/code/my-app "explain how this project is structured"
-```
+    runrail run --backend native \
+      --cwd ~/code/my-app \
+      --provider openai \
+      --provider-model MODEL_ID \
+      --provider-credential-env OPENAI_API_KEY \
+      --provider-allow-remote \
+      "Add input validation to the signup form"
 
-A one-shot `run` cannot stop to ask, so it declines each edit or command the tool wants; pass
-`--harness-permission-mode accept-edits` to allow edits. `runrail console` and the
-[desktop app](https://github.com/TechDev009/runrail-desktop) ask as they go.
+Use the interactive console when you want to review approvals as the agent
+works:
 
-Or run Runrail's own loop, with a key read from the environment:
+    runrail console --backend native --cwd ~/code/my-app \
+      --provider openai --provider-model MODEL_ID \
+      --provider-credential-env OPENAI_API_KEY --provider-allow-remote
 
-```sh
-export ANTHROPIC_API_KEY=...
-runrail run --backend native --cwd ~/code/my-app \
-  --provider anthropic --provider-model <model> \
-  --provider-credential-env ANTHROPIC_API_KEY --provider-allow-remote \
-  "add input validation to the signup form"
-```
+To inspect the available backends and provider protocols:
 
-Each `run` and `console` is saved, so you can pick it up again, on the same backend and model:
+    runrail backends --json
+    runrail providers --json
+    runrail harnesses --json
+    runrail compatibility --json
+    runrail models --json
 
-```sh
-runrail run --continue --cwd ~/code/my-app "now add tests for it"
-runrail sessions
-runrail console --resume <id>
-```
+Native Runrail uses a deterministic local model when no provider is selected.
+The replay backend is also deterministic and works without a provider account:
 
-`--fork <id>` starts a new session from a copy of one, and `runrail export <id> --format markdown`
-prints one to read or share. `runrail doctor` checks Bun, git, your coding tools and their
-sign-ins, and where keys and sessions are kept.
+    runrail run --backend replay --cwd ~/code/my-app --no-session --json
 
-Start a new app from a starter (Nifra by default, or `--starter vite|next|empty`):
+A one-shot run cannot pause for an approval prompt, so it declines actions that
+need interactive approval. Use the console or the desktop app for an
+approval-driven session.
 
-```sh
-runrail new ~/code/my-app
-```
+## One control plane, multiple ways to work
 
-`runrail login --list` shows the browser sign-ins (ChatGPT, OpenRouter, and others); a saved
-sign-in then runs with `--connection <id> --model <model>`. The
-[CLI reference](docs/cli.md) covers every command and option.
+Runrail keeps the same local-first workflow across its native loop and
+supported coding-tool adapters. Adapter capabilities differ; inspect the
+registry and [compatibility matrix](docs/COMPATIBILITY.md) before depending on a
+specific control.
 
-## Who does the work
+| Backend | What runs |
+| --- | --- |
+| native | Runrail's bounded agent loop, with a deterministic model or a selected provider |
+| pi | Pi's own interactive command, provider experience, extensions, and packages |
+| claude-code | Claude Code-compatible adapter |
+| codex | Codex-compatible app-server adapter |
+| copilot | GitHub Copilot CLI through the Agent Client Protocol |
+| opencode, gemini, goose | Caller-installed tools through their supported Agent Client Protocol modes |
+| replay | Deterministic replay for local workflows and benchmarks |
+| caller-supplied | Custom backends and harness descriptors through the public adapter seams |
 
-| Backend | What runs | Sign-in |
-|---|---|---|
-| `native` | Runrail's own loop and bounded tools, on any provider in the [provider table](docs/COMPATIBILITY.md#provider-presets) | an API key by environment name, or a saved connection |
-| `claude-code` | Claude Code, through Anthropic's Agent SDK when present, else `claude --print` | your Claude Code login |
-| `codex` | Codex, through `codex app-server` | your Codex or ChatGPT login |
-| `copilot` | GitHub Copilot's CLI, over the Agent Client Protocol | `copilot login` |
-| `pi` | Pi, with its providers, extensions, and packages | Pi's own |
-| `opencode`, `gemini`, `goose` | each tool's Agent Client Protocol mode | each tool's own setup |
-| `replay` | a deterministic replay, for tests and benchmarks | none |
+Runrail's first-party native provider adapters support OpenAI, Anthropic,
+OpenAI-compatible APIs, and xAI / Grok. Caller-owned protocol seams include
+Google, Vertex AI, Amazon Bedrock, and llama.cpp. Pi keeps its own provider
+ecosystem through the pass-through command.
 
-Runrail drives each installed tool unmodified and forwards the thread's model, reasoning effort,
-permission mode, and instructions. It never reads a tool's credential or session files, and never
-turns a subscription into an API credential. `runrail pi` passes everything through to Pi
-unchanged. See [harness compatibility](docs/harness-compatibility.md) and
-[Pi compatibility](docs/pi-compatibility.md).
+Provider accounts and credentials remain caller- or desktop-owned. Runrail
+references configured credentials ephemerally instead of storing provider
+passwords or API keys.
 
-## How a run is kept on rails
+## What stays on the rails
 
-```text
-task --> backend (native loop or coding tool)
-            |  every edit and command
-            v
-       workspace policy   paths, credential files, environment, timeouts
-            |
-       approvals          ask, auto-edit, plan, or full access; rules per tool
-            |
-       verification       check, tests, or your command; bounded repair turns
-            |
-       evidence           steps, digests, results; no prompts, code, or keys
-```
+- **Workspace policy.** Resolve and bound paths, protect sensitive files, filter
+  the process environment, and cap command output and run time.
+- **Native workspace tools.** Read, list, find, and search files; create
+  plans; and use approval-gated patches, writes, exact edits, and commands.
+  Background commands are available for local development processes.
+- **Approvals.** Choose an approval mode and apply rules per tool. Interactive
+  surfaces can ask as work proceeds; non-interactive runs fail closed when an
+  action needs a decision.
+- **Verification and repair.** Run a check, test command, or caller-supplied
+  verification command after a turn. Repair attempts have an explicit limit.
+- **Hard budgets.** Set limits for tokens, estimated spend, tool calls, and
+  wall-clock time.
+- **Sessions.** Resume, fork, branch, rewind, compact, and transfer sessions
+  between supported runtimes. Checkpoints make turn boundaries explicit.
+- **Content-free evidence.** Record steps, digests, and verification results
+  without placing prompts, tool inputs, source code, or keys in the evidence.
+- **Streaming and metrics.** Stream assistant and tool events and inspect
+  bounded run metrics.
+- **Model and runtime discovery.** Inspect deterministic model descriptors,
+  route models, and review backend capabilities offline. Provider model
+  discovery is explicit and bounded with <code>models --discover</code>.
+- **Context and caching.** Load bounded project resources and expose cache
+  hooks where the selected runtime supports them.
+- **Integrations.** Bridge MCP servers and clients, discover local skills,
+  verify plugin integrity, and coordinate bounded multi-agent work with
+  optional local Git worktrees.
+- **Caller-owned connectors.** Public GitHub, Linear, Jira, and Slack connector
+  factories require explicit remote opt-in; writes remain approval-gated.
+- **Generic adapters.** Add caller-owned command and HTTP adapters, provider
+  descriptors, harness descriptors, and plugin capabilities. Manage local
+  plugins and packages from the CLI.
 
-- **Native tools.** Read, list, find, and search files; approval-gated patches, writes, and exact
-  edits; approval-gated commands (also in the background, for dev servers); plans; and a
-  verification gate. See [native bounded tools](docs/cli.md#native-bounded-tools).
-- **Budgets.** Tokens, dollars, tool calls, and wall time, each with a hard stop.
-- **Sessions.** Checkpoints before each turn, rewind, fork, branch, compaction, and hand-offs
-  between runtimes as content-free packets.
-- **Integrations.** MCP servers in both directions (and Nifra's own, in a Nifra project), skills
-  from `.agents`, `.claude`, `.codex`, and `.pi` folders, integrity-checked plugins, multi-agent
-  coordination with git worktrees, and GitHub, Linear, Jira, and Slack connectors whose writes ask
-  first.
+When sessions are enabled, conversation transcripts are stored separately from
+content-free evidence and may contain prompts, replies, and tool calls. Treat
+session storage as project data. Pass <code>--no-session</code> when a run
+should not save a transcript.
 
-Local commands run with your user's permissions. Runrail contains mistakes, not hostile code:
-add a container or OS sandbox for that. The [security model](docs/security-model.md) has the
-details.
+## Runrail in your product
 
-## Embed it
+Use the CLI, TypeScript library, or local RPC surfaces:
 
-The desktop app talks to `runrail control`: an authenticated, loopback-only JSON-RPC server
-with queued and steered turns, approvals, model and backend switching, transcripts, metrics, and
-plugins. It prints one `control.ready` handshake and serves `/health` and `POST /rpc`:
+- <code>runrail control</code> starts the authenticated loopback JSON-RPC
+  control surface used by the desktop app. It supports approvals, session
+  steering, backend and model switching, transcripts, metrics, and plugins.
+- <code>runrail serve</code> starts an authenticated loopback RPC server for a
+  session.
+- <code>runrail mcp</code> serves the bounded native tool catalog over MCP
+  stdio.
+- <code>runrail service</code> can keep desktop-owned scheduled work available
+  after the app closes.
+- <code>runrail login</code>, <code>logout</code>, and <code>auth doctor</code>
+  manage or inspect caller-owned sign-ins; <code>runrail doctor</code> checks
+  the local machine and installed coding tools.
+- <code>runrail benchmark</code> measures deterministic replay runs.
+- <code>createPtyAgentAdapter</code> and <code>createPtyHarness</code> provide
+  library-only PTY support; the CLI does not assume a PTY executable.
+- <code>SandboxRegistry</code> and <code>createHostingProfile</code> validate
+  caller-supplied isolation and hosting boundaries. They do not provision
+  containers or remote services.
 
-```sh
-runrail control --backend native --cwd ~/code/my-app --port 0 --json
-```
+    import { createRunrailSession } from "runrail";
 
-The same pieces are a TypeScript library:
+    const session = await createRunrailSession({
+      cwd: process.cwd(),
+      backend: "native",
+    });
 
-```ts
-import { createRunrailSession } from "runrail"
+See the [library API](docs/library.md), [control protocol](docs/control-protocol.md),
+[desktop capabilities](docs/control-desktop-capabilities.md), and
+[hosting examples](examples/hosting/README.md).
 
-const session = await createRunrailSession({ cwd: process.cwd(), backend: "native" })
-```
+## Nifra-aware project workflows
 
-See the [control protocol](docs/control-protocol.md), the
-[desktop capabilities](docs/control-desktop-capabilities.md), and the
-[library API](docs/library.md). Runrail is built on the public
-[Nifra](https://github.com/nifrajs/nifra) 5.8.0 packages.
+Runrail is an independent consumer of public
+[@nifrajs packages](https://github.com/nifrajs/nifra). It uses published packages
+only and never imports Nifra source or unpublished packages. Each behavior below
+is announced when it is on, and each can be turned off.
 
-## Nifra in Runrail
-
-[Nifra](https://github.com/nifrajs/nifra) is a TypeScript framework made by the authors of Runrail,
-and Runrail is built on its packages. Runrail promotes Nifra in the places below and nowhere else.
-Each says so when it is on, and each can be turned off.
-
-| Where | What Runrail does | When | Turn it off |
+| Where | What Runrail does | When it is on | Turn it off |
 |---|---|---|---|
-| `runrail new` | Nifra is the default starter, marked recommended; the command names it and its maker before it starts | no `--starter` given | `--starter vite\|next\|empty` |
-| Runrail's own agent | adds the tools of the `nifra mcp` on your PATH; docs, examples, and types run without asking, everything else asks first | a Nifra project, with `nifra` installed | `--no-nifra` or `RUNRAIL_NIFRA=off` |
-| Pi | adds Nifra's instructions and tools | a Nifra project | `--no-nifra`, `RUNRAIL_NIFRA=off`, or `--no-pi-nifra-tools` |
-| `runrail run` | checks each turn with `nifra check` and repairs what fails | a Nifra project, with `nifra` installed | `--no-nifra`, `RUNRAIL_NIFRA=off`, or your own `--verification-command` |
+| <code>runrail new</code> | Uses the Nifra starter by default, marks it recommended, and names Nifra and its maker before creation begins | No <code>--starter</code> is given | <code>--starter vite</code>, <code>--starter next</code>, or <code>--starter empty</code> |
+| Runrail's native agent | Adds the bounded tools from <code>nifra mcp</code> to the agent's <code>PATH</code>. Documentation, examples, and types run without approval; other actions require approval | A Nifra project is detected and <code>nifra</code> is installed | <code>--no-nifra</code> or <code>RUNRAIL_NIFRA=off</code> |
+| Pi | Adds Nifra instructions and tools to the Pi session | A Nifra project is detected | <code>--no-nifra</code>, <code>RUNRAIL_NIFRA=off</code>, or <code>--no-pi-nifra-tools</code> |
+| <code>runrail run</code> | Runs <code>nifra check</code> each turn and repairs failures | A Nifra project is detected and <code>nifra</code> is installed | <code>--no-nifra</code>, <code>RUNRAIL_NIFRA=off</code>, or a caller-supplied <code>--verification-command</code> |
 
-`run` and `console` print one line saying what Nifra adds to the session, and apps read the same
-from `nifra.status`. A Nifra project is a folder that has a Nifra config file, or whose nearest
-`package.json` depends on `nifra` or a `@nifrajs/` package or has a `nifra` setting. Runrail never
-starts a `nifra` from inside your workspace, never installs one, and sends nothing about it to
-anyone. `RUNRAIL_NIFRA=on` turns these on in every project.
+Runrail detects a Nifra project from a Nifra config file, or when the nearest
+<code>package.json</code> depends on <code>nifra</code> or an
+<code>@nifrajs/</code> package or contains a <code>nifra</code> setting.
+<code>RUNRAIL_NIFRA=on</code> enables project-aware Nifra integration in every
+project.
+<code>run</code> and <code>console</code> print one line describing what Nifra
+adds to the session, and apps can read the same status from
+<code>nifra.status</code>. Runrail never starts <code>nifra</code> from inside
+your workspace, installs it, or sends Nifra integration data elsewhere.
+
+## Security and limits
+
+Runrail is local-first software, not an automatic hostile-code sandbox or a
+hosted tenancy service. Local commands run with your user's permissions. Add an
+OS sandbox, container, or VM when running untrusted code.
+
+Workspace, capability, approval, path, and environment-policy checks fail
+closed. Provider credentials are never written to evidence. See the
+[security model](docs/security-model.md) and [security policy](SECURITY.md).
 
 ## Documentation
 
-| Topic | Where |
-|---|---|
-| Every command and option | [docs/cli.md](docs/cli.md) |
-| Library exports | [docs/library.md](docs/library.md) |
-| Providers, presets, and request differences | [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md), [docs/provider-matrix.md](docs/provider-matrix.md) |
-| Sign-ins, connections, and the key vault | [docs/accounts.md](docs/accounts.md) |
-| Coding-tool adapters and the harness SDK | [docs/harness-compatibility.md](docs/harness-compatibility.md), [docs/harness-sdk.md](docs/harness-sdk.md) |
-| Control protocol and desktop capabilities | [docs/control-protocol.md](docs/control-protocol.md), [docs/control-desktop-capabilities.md](docs/control-desktop-capabilities.md) |
-| Plugins, packages, and Pi extensions | [docs/packages.md](docs/packages.md), [docs/plugin-compatibility.md](docs/plugin-compatibility.md), [docs/pi-extensions.md](docs/pi-extensions.md) |
-| Security model | [docs/security-model.md](docs/security-model.md), [SECURITY.md](SECURITY.md) |
-| What exists today, and what is missing | [docs/feature-status.md](docs/feature-status.md) |
-| Performance | [docs/performance.md](docs/performance.md) |
+- [CLI reference](docs/cli.md)
+- [Provider matrix](docs/provider-matrix.md)
+- [Harness compatibility](docs/harness-compatibility.md)
+- [Native capability matrix](docs/native-capability-matrix.md)
+- [Security model](docs/security-model.md)
+- [Control protocol](docs/control-protocol.md)
+- [Library API](docs/library.md)
+- [Plugin compatibility](docs/plugin-compatibility.md)
+- [Pi compatibility](docs/pi-compatibility.md)
+- [Feature status](docs/feature-status.md)
+- [Release notes](CHANGELOG.md)
 
-## Status
+## Develop
 
-Runrail is at 0.2.0. These features pass their tests against stand-ins (a fake `gh`, mock
-services) but have never run against the real thing. Expect rough edges, and
-[report what breaks](https://github.com/TechDev009/runrail/issues):
+    bun install
+    bun run typecheck
+    bun test
+    bun run test:packed
 
-- Posting pull request reviews and merging on real GitHub (`git.pr.review.post`, `git.pr.merge`).
-- Connectors with a real service key (Jira, Linear, Slack, and others).
-- Compaction driven from the desktop app.
-- The phone and tailnet endpoints, and computer use, which the desktop app drives.
-- Linux hosts with no keyring (no Secret Service on the session bus): keys and sign-ins are kept
-  in a file vault that only your user can read, but in plain text, not encrypted.
-- The unofficial xAI, Kimi, and Meta plan sign-ins (`runrail login <id> --accept-unofficial`):
-  each presents that vendor's own command-line client id and has never been run against the
-  vendor.
-- Windows: the engine compiles for Windows inside the desktop app's build, but has never been
-  run there.
-
-## Development
-
-```sh
-bun install
-bun run typecheck
-bun test
-```
-
-`bun run test:isolated` runs every test file in a fresh process with a watchdog, for
-reproducible release checks. `bun run test:packed` installs a packed Runrail with the published
-Nifra artifacts and runs the external adapter example against it; put the Nifra 5.8.0 tarballs
-in `/tmp/nifra-runrail-pack` or set `NIFRA_PACK_DIR`. `bun run source:check` rejects workspace
-aliases and imports of unpublished or source-only Nifra code, and `bun run package:check`
-validates the package manifest. See [CONTRIBUTING.md](CONTRIBUTING.md).
+The packed-consumer check uses public Nifra tarballs from
+<code>NIFRA_PACK_DIR</code>, defaulting to
+<code>/tmp/nifra-runrail-pack</code>. It does not require a Nifra checkout.
 
 ## License
 
-Runrail is free software under the [GNU Affero General Public License, version 3](LICENSE)
-(AGPL-3.0-only), with an additional permission to combine it with Anthropic's Claude Agent SDK
-(see [NOTICE](NOTICE)). You may use, modify, and redistribute it for any purpose, including
-commercial work. If you distribute a modified version, or let others use one over a network, you
-must offer them its source under the same license. The Agent SDK is never shipped with Runrail:
-`runrail sdk install` downloads it from npm after you agree, or you install it beside Runrail
-yourself, and Runrail Desktop downloads it after you allow it, each under Anthropic's own terms.
+Runrail is licensed under [AGPL-3.0-only](LICENSE).

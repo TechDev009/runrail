@@ -1,0 +1,202 @@
+{
+  "meta": {
+    "title": "Runrail 0.2.0 - product demo",
+    "durationSec": 30,
+    "fps": 30,
+    "width": 1920,
+    "height": 1080,
+    "narrativeStructure": "problem-solution",
+    "audience": "Developers evaluating a local-first harness for coding agents",
+    "coreMessage": "Runrail gives native and third-party coding agents a shared, bounded workflow with workspace policy, approvals, verification, and content-free run evidence.",
+    "tone": ["confident", "calm", "precise", "premium"],
+    "publishingContext": "Muted autoplay in the GitHub README and product launch gallery. Keep all claims and calls to action readable without audio. 16:9 landscape, 30 seconds, with a separate poster frame.",
+    "reference": "Terminal-native developer-tool storytelling with industrial design restraint; no imitation of another brand.",
+    "visualDirection": "Midnight console: matte graphite, warm ivory, signal green, a precise rail motif, and calm editorial typography.",
+    "fonts": {
+      "display": { "family": "Space Grotesk", "weights": ["500", "700"] },
+      "body": { "family": "JetBrains Mono", "weights": ["400", "500"] }
+    },
+    "colors": {
+      "background": "#090B0A - matte graphite canvas",
+      "surface": "#121613 - elevated terminal and data panels",
+      "primary": "#F2F1E9 - headlines and primary output",
+      "muted": "#969D95 - labels, secondary copy, and chrome",
+      "accent": "#B7F47D - active rails, status, and calls to action",
+      "highlight": "#F4D6A2 - warm rail light and key transitions"
+    },
+    "sourceAssets": [
+      "Runrail mark from .github/assets/runrail.png",
+      "Generated graphite rail cover from .github/assets/launch/runrail-cover.png",
+      "Live output from runrail backends --json, runrail providers --json, and a local runrail run --backend replay invocation"
+    ]
+  },
+  "voice": {
+    "enabled": false,
+    "gender": "neutral",
+    "age": "young adult",
+    "tone": ["calm", "precise"],
+    "accent": "neutral",
+    "pace": "moderate"
+  },
+  "scenes": [
+    {
+      "id": "guardrails-hook",
+      "act": "hook",
+      "startSec": 0,
+      "durationSec": 3,
+      "purpose": "Expose the tension between fast agents and the need to protect the repository, while showing Runrail immediately.",
+      "emotionalBeat": "Focused urgency, then confidence.",
+      "voiceover": null,
+      "layout": "Full-bleed rail cover. Runrail mark and version sit on the upper-left grid line. A two-line headline anchors the left third. A compact command prompt sits in the lower-right quarter, following the illuminated rail toward its point of light.",
+      "elements": [
+        { "description": "Generated graphite rail cover with a restrained dark veil on the left", "size": "1920x1080 full bleed", "color": "#090B0A", "position": "full frame" },
+        { "description": "Runrail mark, RUNRAIL / 0.2.0 label, and headline 'Agents can move fast. Your repo needs rails.'", "size": "mark 72px; headline 82px", "color": "#F2F1E9 with 'rails' in #B7F47D", "position": "x=150, y=150, aligned to left third" },
+        { "description": "Prompt line '$ runrail run --backend native' and a signal-green cursor", "size": "26px monospace", "color": "#B7F47D", "position": "x=1050, y=820, on the lower rail" }
+      ],
+      "animation": {
+        "headline": "At frame 0, reveal the label by clipping from left to right over 8 frames. At frame 4, move the headline from y=34px to y=0 and scale 0.96 to 1 over 14 frames with cubic-bezier(0.16,1,0.3,1); opacity 0 to 1 and blur 10px to 0px over the same interval.",
+        "railLight": "Move the warm point of light 42px along the converging rail over frames 0-90 using a slow ease-in-out curve; pulse bloom from 0.7 to 1.0 and back once.",
+        "cursor": "Blink opacity at frames 0, 15, 30, 45, 60, and 75; keep the command itself visible from frame 18."
+      },
+      "camera": "Very slow 1.00 to 1.025 push toward the convergence point, anchored on the upper-right third.",
+      "lighting": "Keep the left third near black. Preserve the warm white horizon light as the brightest point and use the green cursor as the only saturated accent.",
+      "transitionOut": "Cut directly at frame 90 on the shared converging-rail geometry. The warm horizon stays in the upper-right as the headline clears and the product statement takes the left grid."
+    },
+    {
+      "id": "product-reveal",
+      "act": "reveal",
+      "startSec": 3,
+      "durationSec": 4,
+      "purpose": "Introduce Runrail as the shared harness and state its core promise in one clear sentence.",
+      "emotionalBeat": "Release and clarity.",
+      "voiceover": null,
+      "layout": "Asymmetric editorial split. Large headline occupies x=150-1060. The Runrail mark and a small 3-line product descriptor occupy the right third. One thin rail crosses the lower edge and points into the mark.",
+      "elements": [
+        { "description": "Headline 'One harness. Every coding agent.' with a small local-first eyebrow", "size": "88px headline; 20px eyebrow", "color": "#F2F1E9 and #B7F47D", "position": "left third, vertically centered" },
+        { "description": "Runrail mark and descriptor 'native loop / existing tools / shared controls'", "size": "mark 124px; descriptor 22px monospace", "color": "#F2F1E9 and #969D95", "position": "right third at x=1390, y=330" }
+      ],
+      "animation": {
+        "headline": "Enter from x=-28px with scale 0.97 to 1, opacity 0 to 1, and blur 12px to 0px over 20 frames with a smooth cubic-bezier(0.16,1,0.3,1). Reveal the green second sentence 8 frames after the first.",
+        "mark": "Scale from 0.88 to 1 and opacity 0 to 1 over 18 frames with a damped spring. Sweep a thin warm highlight across the mark after it settles.",
+        "rail": "Draw the lower rail from 0% to 100% over 45 frames, then drift its highlight 10px per second."
+      },
+      "camera": "Hold a fixed editorial grid; a 1.01 push over the scene keeps the reveal alive without competing with the type.",
+      "lighting": "Soft warm rim on the mark. Headline remains the strongest readable contrast; background has one subtle green reflection near the rail.",
+      "transitionOut": "Cut at frame 210 on the twin-rail motif. The lower green rule drops away and the next scene's staggered backend registry appears over the same graphite field."
+    },
+    {
+      "id": "backend-registry",
+      "act": "showcase",
+      "startSec": 7,
+      "durationSec": 5,
+      "purpose": "Show that Runrail can coordinate its native backend, established coding tools, Pi, and deterministic replay.",
+      "emotionalBeat": "Breadth without lock-in.",
+      "voiceover": null,
+      "layout": "A 3x3 registry laid out as a precise list, not equal-sized cards. The heading sits upper-left; the native row is highlighted. A slim right rail carries the caption 'inspect capabilities before a run'.",
+      "elements": [
+        { "description": "Heading 'Choose how work runs' and command '$ runrail backends --json'", "size": "64px heading; 20px monospace command", "color": "#F2F1E9 and #B7F47D", "position": "x=150, y=130" },
+        { "description": "Nine CLI backends: native, Pi, Codex, Claude Code, Copilot, OpenCode, Gemini, Goose, replay", "size": "30px labels with 16px family tags", "color": "#F2F1E9; native and replay in #B7F47D", "position": "x=160-1370, y=350-830 in three staggered columns" },
+        { "description": "Caption 'Capabilities vary by adapter and are visible in the registry.'", "size": "18px monospace", "color": "#969D95", "position": "x=1450, y=480, right edge aligned" }
+      ],
+      "animation": {
+        "rows": "Reveal each backend name by sliding 22px upward, scaling 0.98 to 1, reducing blur 8px to 0px, and fading opacity 0 to 1. Stagger items by 4 frames in a left-to-right diagonal sweep, not a uniform card cascade.",
+        "native": "Draw a 2px signal-green underline from left to right over 12 frames after the native row appears.",
+        "backgroundRail": "Move a faint rail reflection 34px behind the registry from right to left over 120 frames."
+      },
+      "camera": "Slow pan from x=40px to x=0 across the list, finishing on the native and replay endpoints.",
+      "lighting": "Even low-key graphite. Green is reserved for native and replay status accents; no vendor logos or colored badges.",
+      "transitionOut": "Cut at frame 360 from the registry to a two-column provider ownership layout. Keep the twin diagonal rails in the same screen positions so the background carries across the cut."
+    },
+    {
+      "id": "provider-ownership",
+      "act": "showcase",
+      "startSec": 12,
+      "durationSec": 5,
+      "purpose": "Make first-party protocol adapters and caller-owned provider connections easy to distinguish.",
+      "emotionalBeat": "Trust through clear ownership.",
+      "voiceover": null,
+      "layout": "Two unequal columns separated by a moving rail. The wider left column is 'Runrail adapters'; the right is 'Caller-owned protocols'. Each row is plain text with a protocol label, not a provider logo.",
+      "elements": [
+        { "description": "Heading 'Provider choice stays explicit'", "size": "62px", "color": "#F2F1E9", "position": "x=150, y=135" },
+        { "description": "Runrail protocol adapters: OpenAI, Anthropic, OpenAI-compatible, xAI / Grok", "size": "27px rows; 16px monospace ownership labels", "color": "#F2F1E9 and #B7F47D", "position": "left column x=180-960, y=390-770" },
+        { "description": "Caller-owned connections: Google, Vertex AI, Amazon Bedrock, llama.cpp", "size": "27px rows; 16px monospace ownership labels", "color": "#F2F1E9 and #969D95", "position": "right column x=1090-1720, y=390-770" },
+        { "description": "Caption 'Credentials remain with the caller or desktop.'", "size": "20px monospace", "color": "#969D95", "position": "x=150, y=900" }
+      ],
+      "animation": {
+        "columns": "Reveal the group headings from local frames 18 and 25. Reveal each provider row over 16 frames with opacity 0 to 1 and blur 7px to 0px. Left rows move from x=-24px; right rows move from x=24px. Stagger rows by 7 frames.",
+        "divider": "Hold a 2px vertical rule at x=960 as the ownership anchor. Keep the green and warm row markers fixed beside their labels.",
+        "background": "Keep the diagonal rail texture in a slow 0px to 220px stroke-dash drift over the 150-frame scene, with a low-opacity green pulse."
+      },
+      "camera": "Fixed camera with a mild 1.015 push toward the ownership divider.",
+      "lighting": "Warm light sits at the center divider; left and right remain equally legible. Do not imply that caller-owned entries are Runrail-managed credentials.",
+      "transitionOut": "Cut at frame 510 from the vertical ownership divider to a horizontal workflow rail. The new green pulse begins at the first policy node."
+    },
+    {
+      "id": "control-loop",
+      "act": "showcase",
+      "startSec": 17,
+      "durationSec": 6,
+      "purpose": "Show the shared control loop that keeps native and supported adapter work bounded and reviewable.",
+      "emotionalBeat": "Control becomes visible, then relief.",
+      "voiceover": null,
+      "layout": "A single horizontal rail spans the center at y=540. Four nodes sit at x=230, 604, 978, and 1352. Labels alternate above and below the rail, with concise detail directly below each label. This is a path, not a card grid.",
+      "elements": [
+        { "description": "Milestones: workspace policy; explicit approval; verification with bounded repair; content-free evidence", "size": "26px headings; 19px supporting lines", "color": "#F2F1E9 with active markers #B7F47D", "position": "center line y=540, labels alternating above and below" },
+        { "description": "Small footer 'Paths / environment / capabilities fail closed'", "size": "18px monospace", "color": "#969D95", "position": "x=150, y=930" }
+      ],
+      "animation": {
+        "rail": "Draw the horizontal rail from 0% to 100% over frames 10-65 using cubic-bezier(0.16,1,0.3,1). Move one green pulse from x=230 to x=1352 over the same interval.",
+        "milestones": "Anchor all four circles at y=540. Reveal each label over 17 frames beginning at local frames 14, 26, 38, and 50 with opacity 0 to 1, y=18px to 0, and blur 8px to 0px. Alternate labels above and below the rail.",
+        "ambient": "A dim reflection travels 24px behind the active node. Keep every label static long enough to read."
+      },
+      "camera": "Track the green pulse with a subtle 1.00 to 1.025 horizontal push, then settle before the final node.",
+      "lighting": "The active node is the brightest point. Use a warm rim on the verification milestone and a clear signal-green finish on evidence.",
+      "transitionOut": "Cut at frame 690 as the pulse reaches the evidence node. The replay terminal panel enters from the right over the same dark graphite and diagonal-rail background."
+    },
+    {
+      "id": "replay-proof",
+      "act": "climax",
+      "startSec": 23,
+      "durationSec": 4,
+      "purpose": "Prove the run interface with the output of an actual deterministic replay invocation that requires no provider account.",
+      "emotionalBeat": "A crisp proof point, then a brief breath.",
+      "voiceover": null,
+      "layout": "A large terminal panel fills the right two-thirds; a short headline occupies the left third. The JSON excerpt is taken from the successful local replay output and omits only the temporary session ID and working directory.",
+      "elements": [
+        { "description": "Headline 'Rehearse locally. Ship with evidence.'", "size": "58px", "color": "#F2F1E9", "position": "left third, center aligned" },
+        { "description": "Command '$ runrail run --backend replay --cwd /tmp/runrail-launch-demo --no-session --json' and output status=succeeded, repairAttempts=0, plus the four actual event types", "size": "18px command; 20px monospace output", "color": "#F2F1E9, status #B7F47D", "position": "right panel x=670-1780, y=220-860" },
+        { "description": "Footer 'deterministic replay / no provider credentials'", "size": "16px monospace", "color": "#969D95", "position": "terminal panel lower-left" }
+      ],
+      "animation": {
+        "panel": "Expand from scale 0.96 to 1 while entering from x=34px; fade opacity 0 to 1 and blur 8px to 0px over 16 frames with a smooth cubic-bezier.",
+        "output": "Reveal the JSON lines at 34 characters per second, then move the green caret to the status value. Status brightens from muted to signal green over 8 frames.",
+        "breath": "Hold the complete result with a slow background rail drift for the final 24 frames."
+      },
+      "camera": "Push toward the success field by 1.02 over the first 48 frames, then hold on the result.",
+      "lighting": "Keep the terminal readable at phone-feed size. A warm horizontal sweep passes once under 'succeeded'; no other field glows.",
+      "transitionOut": "Cut at frame 810 after the successful replay excerpt holds for 24 frames. Replace the terminal panel with the full-bleed cover and resolve to the brand end card."
+    },
+    {
+      "id": "github-close",
+      "act": "close",
+      "startSec": 27,
+      "durationSec": 3,
+      "purpose": "Leave a clear product name, positioning line, and GitHub destination.",
+      "emotionalBeat": "Calm confidence and a direct next step.",
+      "voiceover": null,
+      "layout": "The Runrail mark sits at x=150, y=300. Name and tagline align on the same baseline to its right. Repository URL sits beneath, with wide negative space and the rail motif fading toward the upper-right.",
+      "elements": [
+        { "description": "Runrail mark, name, and tagline 'Agent work, kept on rails.'", "size": "mark 96px; name 72px; tagline 30px", "color": "#F2F1E9 and #B7F47D", "position": "left half, aligned to the lower-left grid line" },
+        { "description": "Repository URL 'github.com/TechDev009/runrail' and release label '0.2.0'", "size": "21px monospace", "color": "#969D95", "position": "x=280, y=590" }
+      ],
+      "animation": {
+        "mark": "Resolve from the traveling green rule with scale 0.9 to 1, opacity 0 to 1, and blur 8px to 0px over 16 frames.",
+        "copy": "Name enters from y=18px over 12 frames. Tagline follows after 4 frames; repository URL is uncovered by a left-to-right mask over 14 frames.",
+        "backgroundRail": "The warm horizon point dims to 0.45 intensity while the green rail marker holds steady."
+      },
+      "camera": "No camera movement after the mark settles; let the end card resolve cleanly.",
+      "lighting": "A narrow warm rim outlines the mark. Keep the URL and tagline high contrast against matte graphite.",
+      "transitionOut": "End on a clean 12-frame hold with the URL visible; no fade to black before the final frame."
+    }
+  ]
+}

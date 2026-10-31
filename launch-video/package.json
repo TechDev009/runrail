@@ -1,0 +1,36 @@
+{
+  "name": "runrail-launch-video",
+  "version": "0.2.0",
+  "description": "Source project for Runrail 0.2.0 launch media",
+  "repository": {},
+  "license": "UNLICENSED",
+  "engines": {
+    "node": "^20.19.0 || ^22.13.0 || >=24"
+  },
+  "private": true,
+  "dependencies": {
+    "@fontsource/jetbrains-mono": "5.3.0",
+    "@fontsource/space-grotesk": "5.3.0",
+    "@remotion/cli": "4.0.539",
+    "react": "19.2.3",
+    "react-dom": "19.2.3",
+    "remotion": "4.0.539"
+  },
+  "scripts": {
+    "dev": "remotion studio --no-open src/index.ts",
+    "render": "remotion render src/index.ts RunrailLaunch ../.github/assets/launch/runrail-demo.mp4 --codec h264 --crf 18",
+    "poster": "remotion still src/index.ts RunrailLaunch ../.github/assets/launch/runrail-demo-poster.png --frame 850",
+    "still:hook": "remotion still src/index.ts RunrailLaunch ../.github/assets/launch/runrail-hook.png --frame 45",
+    "still:reveal": "remotion still src/index.ts RunrailLaunch ../.github/assets/launch/runrail-reveal.png --frame 150",
+    "still:backends": "remotion still src/index.ts RunrailLaunch ../.github/assets/launch/runrail-backends.png --frame 280",
+    "still:providers": "remotion still src/index.ts RunrailLaunch ../.github/assets/launch/runrail-providers.png --frame 430",
+    "still:controls": "remotion still src/index.ts RunrailLaunch ../.github/assets/launch/runrail-controls.png --frame 580",
+    "still:replay": "remotion still src/index.ts RunrailLaunch ../.github/assets/launch/runrail-replay.png --frame 750"
+  },
+  "overrides": {
+    "zod": "4.6.7"
+  },
+  "allowScripts": {
+    "esbuild": false
+  }
+}
