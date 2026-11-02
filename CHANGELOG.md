@@ -14,6 +14,8 @@ All notable changes to Runrail will be documented here.
 - Keep structured Claude Code and Codex questions pending until complete
   answers arrive. Callers can stop the run instead of declining an unanswered
   form.
+- Update the pinned public `@nifrajs/*` packages and the Nifra app starter to
+  5.11.0; the packed-consumer check now tests that published package set.
 
 ## [0.2.0] - 2026-10-30
 
