@@ -19,6 +19,48 @@ Set `RUNRAIL_PI_COMMAND` when the Pi-compatible executable is not on `PATH`.
 This path intentionally uses Pi's own process and credential behavior; it does
 not claim Runrail's native workspace policy is a sandbox around Pi.
 
+## Claude Code and Codex pass-through
+
+Use these commands when you want to launch an installed vendor CLI through the
+Runrail command while keeping its native flags and terminal behavior:
+
+```sh
+runrail claude --help
+runrail codex --help
+```
+
+Runrail forwards every argument after `claude` or `codex` in order, inherits the
+current working directory, environment, and terminal streams, and returns the
+vendor process exit code. `RUNRAIL_CLAUDE_COMMAND` and
+`RUNRAIL_CODEX_COMMAND` can name an alternate executable path. Each variable is
+one executable path, not a shell command; Runrail does not invoke a shell or
+split the value into extra arguments.
+
+The vendor CLI owns authentication and execution policy on this path. Runrail
+does not apply its workspace rules, approval flow, verification, or evidence
+capture. Use `claude-code` or `codex` as the backend to run managed adapter
+sessions. If you want the short commands in your shell, you can add aliases:
+
+```sh
+alias claude='runrail claude'
+alias codex='runrail codex'
+```
+
+### Fast mode for managed sessions
+
+Use `--harness-fast-mode on|off` with the `claude-code` or `codex` backend to
+set fast mode for one Runrail-managed session:
+
+```sh
+runrail run --backend claude-code --harness-fast-mode on --cwd /path/to/workspace "task"
+runrail run --backend codex --harness-fast-mode off --cwd /path/to/workspace "task"
+```
+
+For Codex, `off` explicitly requests the standard service tier, overriding a
+saved fast-mode preference. Availability depends on the vendor account and
+model. This option does not apply to the direct `runrail claude` and
+`runrail codex` pass-through commands.
+
 ## Pi extensions in native runs
 
 Native Runrail can load an explicitly approved local Pi extension through

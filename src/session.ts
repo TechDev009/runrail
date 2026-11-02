@@ -1032,15 +1032,12 @@ export class RunrailSession {
     return this.host.pendingApprovals
   }
 
-  /**
-   * `session` also covers the rest of the session, on a backend that can remember an answer. The
-   * host takes only yes or no, so such a backend is told before the answer goes through it, and so
-   * are the answers to a question, or the person's request for more questions.
-   */
+  /** Session scope is sent to the backend before the host's yes/no settlement; question answers travel separately. */
   resolveApproval(approvalId: string, approved: boolean, reason?: string, scope?: ApprovalScope, answers?: ApprovalAnswers, followUp?: FollowUp) {
+    if (!approved && approvalIsQuestion(this.backend, this.snapshot.id, approvalId)) throw new RunrailSessionError("SESSION_ANSWERS_INVALID", QUESTION_NEEDS_ANSWERS)
     if (approved && scope === "session") rememberApprovalForSession(this.backend, this.snapshot.id, approvalId)
     if (approved && (answers !== undefined || followUp !== undefined)) answerApprovalQuestions(this.backend, this.snapshot.id, approvalId, answers ?? NO_ANSWERS, followUp)
-    // The host settles an approval before the backend sees it, so a question it would refuse is refused first, still answerable.
+    // The host takes only yes or no, so keep unanswered structured questions pending before settling it.
     if (approved && approvalNeedsAnswers(this.backend, this.snapshot.id, approvalId)) throw new RunrailSessionError("SESSION_ANSWERS_INVALID", QUESTION_NEEDS_ANSWERS)
     return this.host.resolveApproval(approvalId, approved, reason)
   }
@@ -1438,6 +1435,11 @@ const NO_ANSWERS: ApprovalAnswers = Object.freeze({})
 function approvalNeedsAnswers(backend: AgentBackend, sessionId: string, approvalId: string): boolean {
   const needs = (backend as { readonly approvalNeedsAnswers?: unknown }).approvalNeedsAnswers
   return typeof needs === "function" && needs.call(backend, sessionId, approvalId) === true
+}
+
+function approvalIsQuestion(backend: AgentBackend, sessionId: string, approvalId: string): boolean {
+  const isQuestion = (backend as { readonly approvalIsQuestion?: unknown }).approvalIsQuestion
+  return typeof isQuestion === "function" && isQuestion.call(backend, sessionId, approvalId) === true
 }
 
 /** A backend without questions takes the approval alone, and its coding tool asks in its reply; it cannot be asked for more. */

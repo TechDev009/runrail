@@ -126,6 +126,15 @@ specific control.
 | replay | Deterministic replay for local workflows and benchmarks |
 | caller-supplied | Custom backends and harness descriptors through the public adapter seams |
 
+To launch Claude Code or Codex with their native CLI behavior through the
+Runrail command, use `runrail claude [args...]` or `runrail codex [args...]`.
+Runrail forwards the arguments, terminal streams, and exit code and leaves
+authentication and execution policy to the vendor CLI. For Runrail-managed
+adapter sessions:
+
+    runrail run --backend claude-code
+    runrail run --backend codex
+
 Runrail's first-party native provider adapters support OpenAI, Anthropic,
 OpenAI-compatible APIs, and xAI / Grok. Caller-owned protocol seams include
 Google, Vertex AI, Amazon Bedrock, and llama.cpp. Pi keeps its own provider

@@ -266,6 +266,21 @@ describe("Claude Agent SDK backend", () => {
     await target.close(session.id)
   })
 
+  test("sets fast mode per managed SDK session, including explicit off", async () => {
+    for (const fastMode of [true, false]) {
+      const { sdk, queries } = fakeSdk(async (_text, query) => {
+        query.emit(init())
+        query.emit(text("ok"))
+        query.emit(success())
+      })
+      const target = backend(sdk, { launch: { fastMode } })
+      const session = await target.createSession({ cwd: "/tmp", sessionId: `sdk-fast-mode-${fastMode}` })
+      await collect(target, session.id, "go")
+      expect(queries[0]!.options.settings).toEqual({ askUserQuestionTimeout: "never", dialogExpiry: "never", fastMode })
+      await target.close(session.id)
+    }
+  })
+
   test("asks under Ask: an approved edit runs as Claude Code proposed it", async () => {
     let decision: ClaudeSdkPermissionResult | undefined
     const { sdk } = fakeSdk(async (_text, query) => {
@@ -721,13 +736,14 @@ describe("Claude Agent SDK backend", () => {
       expect(none.decision).toEqual({ behavior: "allow", updatedInput: { ...extended, answers: {}, followUp: true } })
     })
 
-    test("questions without kinds cannot be followed up, since Claude Code would refuse it", async () => {
+    test("questions without kinds cannot be followed up, but still require complete answers", async () => {
       const { decision, events } = await run(async (target, sessionId, approvalId) => {
         expect(() => target.setApprovalAnswers(sessionId, approvalId, { q1: ["Luxon"] }, {})).toThrow("cannot be asked for more questions")
-        await target.resolveApproval(sessionId, approvalId, false)
+        target.setApprovalAnswers(sessionId, approvalId, { q1: ["Luxon"], q2: ["Tests"] })
+        await target.resolveApproval(sessionId, approvalId, true)
       })
       expect(events.find((event) => event.type === "approval.required")).not.toHaveProperty("takesFollowUp")
-      expect(decision).toMatchObject({ behavior: "deny" })
+      expect(decision).toMatchObject({ behavior: "allow", updatedInput: { answers: { "Which library should we use?": "Luxon", "Which checks should run?": "Tests" } } })
     })
 
     test("answers that do not fit are refused and the question keeps waiting", async () => {
@@ -743,13 +759,16 @@ describe("Claude Agent SDK backend", () => {
       expect(decision).toMatchObject({ behavior: "allow", updatedInput: { answers: { "Which library should we use?": "Temporal, once it ships", "Which checks should run?": "Tests" } } })
     })
 
-    test("one the person declines tells Claude Code so, with their words", async () => {
+    test("declining a question is refused; Claude Code waits for valid answers", async () => {
       const { decision, completed, events } = await run(async (target, sessionId, approvalId) => {
-        await target.resolveApproval(sessionId, approvalId, false, "pick yourself")
+        await expect(target.resolveApproval(sessionId, approvalId, false, "pick yourself")).rejects.toThrow("answer it or stop the run")
+        expect(target.approvalNeedsAnswers(sessionId, approvalId)).toBe(true)
+        target.setApprovalAnswers(sessionId, approvalId, { q1: ["Luxon"], q2: ["Tests"] })
+        await target.resolveApproval(sessionId, approvalId, true)
       })
-      expect(decision).toEqual({ behavior: "deny", message: "The user chose not to answer: pick yourself" })
-      expect(events.find((event) => event.type === "approval.resolved")).not.toHaveProperty("answers")
-      expect(completed).toMatchObject({ ok: false, error: { code: "HARNESS_TOOL_FAILED", message: "The user chose not to answer: pick yourself" } })
+      expect(decision).toMatchObject({ behavior: "allow", updatedInput: { answers: { "Which library should we use?": "Luxon", "Which checks should run?": "Tests" } } })
+      expect(events.find((event) => event.type === "approval.resolved")).toMatchObject({ approved: true, answers: { q1: ["Luxon"], q2: ["Tests"] } })
+      expect(completed).toMatchObject({ ok: true })
     })
 
     test("approving it without answers is refused in every mode, and it keeps waiting for the person", async () => {
@@ -765,7 +784,7 @@ describe("Claude Agent SDK backend", () => {
         const events = await collect(target, session.id, "go", async (event) => {
           if (event.type !== "approval.required") return
           expect(event).toMatchObject({ action: "question", questions: [{ id: "q1" }, { id: "q2" }] })
-          await expect(target.resolveApproval(session.id, event.approvalId, true)).rejects.toThrow("answer it or decline it")
+          await expect(target.resolveApproval(session.id, event.approvalId, true)).rejects.toThrow("answer it or stop the run")
           expect(decisions).toHaveLength(0)
           target.setApprovalAnswers(session.id, event.approvalId, { q1: ["Luxon"], q2: ["Tests"] })
           expect(await target.resolveApproval(session.id, event.approvalId, true)).toBe(true)
@@ -831,14 +850,14 @@ describe("Claude Agent SDK backend", () => {
       expect(events.every((event) => isAgentEvent(event))).toBe(true)
     })
 
-    test("one field asks in the server's own words; declined, the server hears decline", async () => {
+    test("a structured server form can be declined using MCP's elicitation response", async () => {
       const { result, required, resolved } = await run({ serverName: "github", message: "Which branch?", requestedSchema: { type: "object", properties: { branch: { type: "string" } } } }, async (target, sessionId, approvalId) => {
+        expect(target.approvalNeedsAnswers(sessionId, approvalId)).toBe(false)
         await target.resolveApproval(sessionId, approvalId, false, "not now")
       })
       expect(required).toMatchObject({ questions: [{ id: "q1", question: "Which branch?", header: "github", options: [], other: true }] })
       expect(result).toEqual({ action: "decline" })
       expect(resolved).toMatchObject({ approved: false, reason: "not now" })
-      expect(resolved).not.toHaveProperty("answers")
     })
 
     test("one Runrail cannot show is declined without asking, and the person sees it and why", async () => {
@@ -1424,7 +1443,7 @@ describe("Claude Agent SDK backend", () => {
     }
   })
 
-  test("through a session, a question approved without answers is refused and can still be answered", async () => {
+  test("through a session, an unanswered or declined question stays pending and can still be answered", async () => {
     const decisions: ClaudeSdkPermissionResult[] = []
     const input = { questions: [{ question: "Which library?", header: "Library", options: [{ label: "Luxon", description: "" }, { label: "date-fns", description: "" }], multiSelect: false }] }
     const { sdk } = fakeSdk(async (_text, query) => {
@@ -1437,7 +1456,7 @@ describe("Claude Agent SDK backend", () => {
     try {
       for await (const event of session.prompt("ask")) {
         if (event.type !== "approval.required") continue
-        // Nifra's host settles an approval before the backend sees it; refused first, the question stays open.
+        expect(() => session.resolveApproval(event.approvalId, false)).toThrow("answer it or stop the run")
         expect(() => session.resolveApproval(event.approvalId, true)).toThrow("needs the person's answers")
         const [pending] = session.pendingApprovals
         expect(pending).toMatchObject({ id: event.approvalId })

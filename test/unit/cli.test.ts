@@ -98,12 +98,16 @@ describe("CLI parsing", () => {
       harnessLaunch: { effort: "xhigh", permissionMode: "accept-edits", appendSystemPrompt: "Prefer small diffs.", mcpConfig: ["/tmp/a.json", "/tmp/b.json"], resume: "session-1" },
     })
     expect(parseCliArgs([...base, "codex", "--harness-effort", "low", "task"])).toMatchObject({ harnessLaunch: { effort: "low" } })
+    expect(parseCliArgs([...base, "codex", "--harness-fast-mode", "on", "task"])).toMatchObject({ harnessLaunch: { fastMode: true } })
+    expect(parseCliArgs([...base, "claude-code", "--harness-fast-mode", "off", "task"])).toMatchObject({ harnessLaunch: { fastMode: false } })
     // The app-server protocol carries launch settings even when the caller names the command.
     expect(parseCliArgs([...base, "codex", "--harness-command", "fixture", "--harness-protocol", "app-server", "--harness-permission-mode", "plan", "task"])).toMatchObject({ harnessLaunch: { permissionMode: "plan" } })
     expect(parseCliArgs([...base, "codex", "task"]).harnessLaunch).toBeUndefined()
     expect(() => parseCliArgs([...base, "claude-code", "--harness-effort", "extreme", "task"])).toThrow("invalid harness effort")
+    expect(() => parseCliArgs([...base, "codex", "--harness-fast-mode", "maybe", "task"])).toThrow("invalid harness fast mode")
     expect(() => parseCliArgs([...base, "claude-code", "--harness-permission-mode", "yolo", "task"])).toThrow("invalid harness permission mode")
     expect(() => parseCliArgs([...base, "native", "--harness-effort", "high", "task"])).toThrow("harness launch options require a Codex, Claude Code, or Agent Client Protocol backend")
+    expect(() => parseCliArgs([...base, "native", "--harness-fast-mode", "on", "task"])).toThrow("requires the Codex or Claude Code backend")
     expect(() => parseCliArgs([...base, "pi", "--harness-resume", "session-1", "task"])).toThrow("harness launch options require a Codex, Claude Code, or Agent Client Protocol backend")
     expect(() => parseCliArgs([...base, "claude-code", "--harness-command", "fixture", "--harness-effort", "high", "task"])).toThrow("harness launch options cannot be combined with --harness-command or --harness-persistent")
     expect(() => parseCliArgs([...base, "codex", "--harness-persistent", "--harness-effort", "high", "task"])).toThrow("harness launch options cannot be combined with --harness-command or --harness-persistent")

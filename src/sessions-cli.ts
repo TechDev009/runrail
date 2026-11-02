@@ -28,7 +28,7 @@ const ID_PREFIX = /^[0-9a-f][0-9a-f-]{3,35}$/
 /** The flags that pick where a run goes; a continued session reuses them unless new ones are given. */
 const ROUTE_VALUE_FLAGS: ReadonlySet<string> = new Set([
   "--backend", "--model", "--model-command", "--model-command-arg", "--model-capability", "--requires-model-capability", "--quality", "--thinking", "--provider", "--provider-model", "--provider-endpoint", "--provider-protocol", "--provider-credential-env",
-  "--connection", "--tool-connection", "--harness-command", "--harness-arg", "--harness-protocol", "--harness-effort", "--harness-permission-mode", "--harness-auth", "--harness-credential-env",
+  "--connection", "--tool-connection", "--harness-command", "--harness-arg", "--harness-protocol", "--harness-effort", "--harness-fast-mode", "--harness-permission-mode", "--harness-auth", "--harness-credential-env",
 ])
 const ROUTE_SWITCHES: ReadonlySet<string> = new Set(["--provider-allow-remote", "--provider-allow-insecure-remote", "--harness-persistent"])
 

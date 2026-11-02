@@ -14,6 +14,7 @@ export interface HarnessLaunchOptions {
   /** Model alias or id, passed to the CLI as written. */
   readonly model?: string
   readonly effort?: HarnessEffort
+  readonly fastMode?: boolean
   readonly permissionMode?: HarnessPermissionMode
   /** Text added after the CLI's own system prompt. The CLI's prompt is never replaced. */
   readonly appendSystemPrompt?: string
@@ -71,7 +72,7 @@ const MAX_ALLOWED_TOOLS = 16
 // A bare tool or server name; a pattern with arguments would widen what runs unasked.
 const ALLOWED_TOOL = /^[A-Za-z][A-Za-z0-9_-]{0,127}$/
 const MAX_ASK_TOOLS = 64
-const KEYS: ReadonlySet<string> = new Set(["model", "effort", "permissionMode", "appendSystemPrompt", "mcpConfig", "allowedTools", "askTools", "resume", "addDirs"])
+const KEYS: ReadonlySet<string> = new Set(["model", "effort", "fastMode", "permissionMode", "appendSystemPrompt", "mcpConfig", "allowedTools", "askTools", "resume", "addDirs"])
 const MAX_ADD_DIRS = 8
 
 /** A vendor session id that is safe to hand back to the CLI as an argument. */
@@ -93,9 +94,10 @@ export function parseHarnessLaunchOptions(value: unknown): HarnessLaunchOptions 
   if (value === null || typeof value !== "object" || Array.isArray(value)) throw new HarnessLaunchError("options are invalid")
   const record = value as Record<string, unknown>
   if (Object.keys(record).some((key) => !KEYS.has(key))) throw new HarnessLaunchError("options hold an unknown field")
-  const { model, effort, permissionMode, appendSystemPrompt, mcpConfig, allowedTools, askTools, resume, addDirs } = record
+  const { model, effort, fastMode, permissionMode, appendSystemPrompt, mcpConfig, allowedTools, askTools, resume, addDirs } = record
   if (model !== undefined && !isHarnessModelId(model)) throw new HarnessLaunchError("model is invalid")
   if (effort !== undefined && !HARNESS_EFFORTS.includes(effort as HarnessEffort)) throw new HarnessLaunchError("effort is invalid")
+  if (fastMode !== undefined && typeof fastMode !== "boolean") throw new HarnessLaunchError("fast mode is invalid")
   if (permissionMode !== undefined && !HARNESS_PERMISSION_MODES.includes(permissionMode as HarnessPermissionMode)) throw new HarnessLaunchError("permission mode is invalid")
   if (appendSystemPrompt !== undefined && (typeof appendSystemPrompt !== "string" || appendSystemPrompt.length === 0 || appendSystemPrompt.length > MAX_APPEND_SYSTEM_PROMPT || appendSystemPrompt.includes("\0"))) throw new HarnessLaunchError("appended system prompt is invalid")
   if (mcpConfig !== undefined && (!Array.isArray(mcpConfig) || mcpConfig.length > MAX_MCP_CONFIGS || mcpConfig.some((entry) => typeof entry !== "string" || entry.length === 0 || entry.length > MAX_MCP_CONFIG_CHARS || entry.includes("\0") || entry.startsWith("-")))) throw new HarnessLaunchError("MCP configuration is invalid")
@@ -107,6 +109,7 @@ export function parseHarnessLaunchOptions(value: unknown): HarnessLaunchOptions 
   return Object.freeze({
     ...(model === undefined ? {} : { model: model as string }),
     ...(effort === undefined ? {} : { effort: effort as HarnessEffort }),
+    ...(fastMode === undefined ? {} : { fastMode }),
     ...(permissionMode === undefined ? {} : { permissionMode: permissionMode as HarnessPermissionMode }),
     ...(appendSystemPrompt === undefined ? {} : { appendSystemPrompt: appendSystemPrompt as string }),
     ...(mcpConfig === undefined || mcpConfig.length === 0 ? {} : { mcpConfig: Object.freeze([...(mcpConfig as string[])]) }),
@@ -196,6 +199,7 @@ export function claudeCodeLaunchArguments(options: HarnessLaunchOptions, vendorS
   // Claude Code's levels run from low to max.
   if (options.effort !== undefined) args.push("--effort", options.effort === "minimal" ? "low" : options.effort === "ultra" ? "max" : options.effort)
   if (options.permissionMode !== undefined) args.push("--permission-mode", CLAUDE_PERMISSION_MODE[options.permissionMode])
+  if (options.fastMode !== undefined) args.push("--settings", JSON.stringify({ fastMode: options.fastMode }))
   // The `=` form keeps text that starts with a hyphen from being read as a flag.
   if (options.appendSystemPrompt !== undefined) args.push(`--append-system-prompt=${options.appendSystemPrompt}`)
   const resume = vendorSessionId ?? options.resume
@@ -273,6 +277,7 @@ export function codexExecLaunchArguments(options: HarnessLaunchOptions, vendorSe
   const settings: string[] = []
   if (options.model !== undefined) settings.push("-m", options.model)
   if (options.effort !== undefined) settings.push("-c", `model_reasoning_effort=${codexEffort(options.effort)}`)
+  if (options.fastMode !== undefined) settings.push("-c", `service_tier="${options.fastMode ? "fast" : "default"}"`)
   if (options.permissionMode !== undefined) settings.push("-c", `sandbox_mode=${CODEX_EXEC_SANDBOX[options.permissionMode]}`)
   // A JSON string is a TOML basic string, so the text is never parsed as another TOML type.
   if (options.appendSystemPrompt !== undefined) settings.push("-c", `developer_instructions=${JSON.stringify(options.appendSystemPrompt)}`)

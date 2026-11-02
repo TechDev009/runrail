@@ -415,8 +415,9 @@ export class CodexAppServerBackend implements AgentBackend {
     const session = this.requireSession(sessionId)
     const pending = this.approvals.get(approvalId)
     if (pending === undefined) return false
+    if (!approved && this.approvalIsQuestion(sessionId, approvalId)) throw commandError("COMMAND_AGENT_INVALID", QUESTION_NEEDS_ANSWERS)
     if (approved && this.approvalNeedsAnswers(sessionId, approvalId)) throw commandError("COMMAND_AGENT_INVALID", QUESTION_NEEDS_ANSWERS)
-    // A declined question gets no answers; Codex goes on without them.
+    // Structured question answers travel only with an accepted response.
     const answers = (pending.kind === "question" || pending.kind === "elicitation") && approved ? pending.answers : undefined
     const response = pending.elicitation !== undefined
       ? codexElicitationResult(elicitationAnswer(pending.elicitation, approved, answers))
@@ -437,7 +438,14 @@ export class CodexAppServerBackend implements AgentBackend {
     return true
   }
 
-  /** A question waiting on answers it has not been given, which approving alone cannot settle. */
+  /** Whether this approval contains structured fields that cannot be declined through this API. */
+  approvalIsQuestion(sessionId: string, approvalId: string): boolean {
+    this.requireSession(sessionId)
+    const pending = this.approvals.get(approvalId)
+    return pending?.kind === "question"
+  }
+
+  /** A structured question waiting on answers it has not been given, which approving alone cannot settle. */
   approvalNeedsAnswers(sessionId: string, approvalId: string): boolean {
     this.requireSession(sessionId)
     const pending = this.approvals.get(approvalId)
@@ -570,6 +578,7 @@ export class CodexAppServerBackend implements AgentBackend {
         threadId: this.requireVendorThreadId(),
         input: [{ type: "text", text: message, text_elements: [] }],
         ...(this.nextModel === undefined ? {} : { model: this.nextModel }),
+        ...(this.launch.fastMode === undefined ? {} : { serviceTier: this.launch.fastMode ? "fast" : "default" }),
         // Sent with every turn: the thread does not take an effort when it starts.
         ...(this.effort === undefined ? {} : { effort: codexEffortFor(this.effort, this.listedEfforts.get(this.model ?? this.defaultModel ?? "")) }),
         ...(this.nextSandbox === undefined ? {} : { sandboxPolicy: sandboxPolicy(this.nextSandbox, session.cwd, this.launch.addDirs) }),

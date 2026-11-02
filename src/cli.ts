@@ -85,6 +85,7 @@ import { offerAgentSdk, parseSdkCliRequest, runSdkCli, type SdkCliRequest } from
 import type { TranscriptStore } from "./transcript/store.ts"
 import { terminalText } from "./workbench/terminal-text.ts"
 export type RunrailBackendName = "replay" | "native" | "pi" | "codex" | "claude-code" | "copilot" | "opencode" | "gemini" | "goose"
+export type RunrailVendorCli = "claude" | "codex"
 export type RunrailCommand = "run" | "pi" | "backends" | "models" | "providers" | "harnesses" | "compatibility" | "plugins" | "packages" | "serve" | "control" | "console" | "benchmark" | "mcp" | "browser-mcp" | "connectors-mcp" | "threads-mcp" | "computer-mcp" | "images-mcp" | "login" | "logout" | "auth" | "service" | "sessions" | "export" | "doctor" | "sdk" | "eval"
 export type VerificationName = "check" | "assure" | "test"
 export type RunrailTerminalStatus =
@@ -451,6 +452,7 @@ const folders: string[] = []
   let harnessProtocol: HarnessProtocol | undefined
   const harnessCredentialEnvironment: string[] = []
   let harnessEffort: HarnessEffort | undefined
+  let harnessFastMode: boolean | undefined
   let harnessPermissionMode: HarnessPermissionMode | undefined
   let harnessAppendSystemPrompt: string | undefined
   const harnessMcpConfig: string[] = []
@@ -518,6 +520,10 @@ let authToken: string | undefined
       const next = value()
       if (!HARNESS_EFFORTS.includes(next as HarnessEffort)) throw new Error("invalid harness effort")
       harnessEffort = next as HarnessEffort
+    } else if (arg === "--harness-fast-mode") {
+      const next = value()
+      if (next !== "on" && next !== "off") throw new Error("invalid harness fast mode")
+      harnessFastMode = next === "on"
     } else if (arg === "--harness-permission-mode") {
       const next = value()
       if (!HARNESS_PERMISSION_MODES.includes(next as HarnessPermissionMode)) throw new Error("invalid harness permission mode")
@@ -704,7 +710,8 @@ if (checkpoints && command !== "control") throw new Error("--checkpoints require
   if (harnessProtocol !== undefined && acpRoute) throw new Error(`--harness-protocol does not apply to the ${({ copilot: "Copilot", opencode: "OpenCode", gemini: "Gemini CLI", goose: "Goose" } as Record<string, string>)[backend]} backend`)
   if ((harnessProtocol === "sdk" || harnessProtocol === "print") && backend !== "claude-code") throw new Error(`--harness-protocol ${harnessProtocol} requires the Claude Code backend`)
   if (harnessProtocol === "sdk" && (harnessPersistent || harnessArgs.length > 0)) throw new Error("--harness-protocol sdk cannot be combined with --harness-persistent or --harness-arg")
-  const harnessLaunchRequested = harnessEffort !== undefined || harnessPermissionMode !== undefined || harnessAppendSystemPrompt !== undefined || harnessMcpConfig.length > 0 || harnessResume !== undefined
+  const harnessLaunchRequested = harnessEffort !== undefined || harnessFastMode !== undefined || harnessPermissionMode !== undefined || harnessAppendSystemPrompt !== undefined || harnessMcpConfig.length > 0 || harnessResume !== undefined
+  if (harnessFastMode !== undefined && backend !== "codex" && backend !== "claude-code") throw new Error("--harness-fast-mode requires the Codex or Claude Code backend")
   if (harnessLaunchRequested && backend !== "codex" && backend !== "claude-code" && !acpRoute) throw new Error("harness launch options require a Codex, Claude Code, or Agent Client Protocol backend")
   // A caller who shapes the command line by hand owns every argument on it.
   if (harnessLaunchRequested && (harnessPersistent || (harnessCommand !== undefined && harnessProtocol !== "app-server" && harnessProtocol !== "sdk" && !acpRoute))) throw new Error("harness launch options cannot be combined with --harness-command or --harness-persistent")
@@ -712,6 +719,7 @@ if (checkpoints && command !== "control") throw new Error("--checkpoints require
   const harnessLaunch: HarnessLaunchOptions | undefined = harnessLaunchRequested
     ? parseHarnessLaunchOptions({
       ...(harnessEffort === undefined ? {} : { effort: harnessEffort }),
+      ...(harnessFastMode === undefined ? {} : { fastMode: harnessFastMode }),
       ...(harnessPermissionMode === undefined ? {} : { permissionMode: harnessPermissionMode }),
       ...(harnessAppendSystemPrompt === undefined ? {} : { appendSystemPrompt: harnessAppendSystemPrompt }),
       ...(harnessMcpConfig.length === 0 ? {} : { mcpConfig: harnessMcpConfig }),
@@ -829,6 +837,68 @@ export async function runPiPassthrough(
   const command = options.command ?? process.env.RUNRAIL_PI_COMMAND ?? "pi"
   const child = Bun.spawn([command, ...args], {
     cwd: options.cwd ?? process.cwd(),
+    stdin: "inherit",
+    stdout: "inherit",
+    stderr: "inherit",
+  })
+  return child.exited
+}
+
+export interface VendorCliPassthroughOptions {
+  readonly command?: string
+  readonly cwd?: string
+}
+
+const VENDOR_CLI_CONFIG: Readonly<Record<RunrailVendorCli, {
+  readonly executable: string
+  readonly executableEnv: string
+  readonly recursionGuard: string
+}>> = Object.freeze({
+  claude: {
+    executable: "claude",
+    executableEnv: "RUNRAIL_CLAUDE_COMMAND",
+    recursionGuard: "RUNRAIL_INTERNAL_CLAUDE_PASSTHROUGH",
+  },
+  codex: {
+    executable: "codex",
+    executableEnv: "RUNRAIL_CODEX_COMMAND",
+    recursionGuard: "RUNRAIL_INTERNAL_CODEX_PASSTHROUGH",
+  },
+})
+
+function passthroughExecutable(value: unknown): string {
+  if (typeof value !== "string" || value.length === 0 || value.length > 4_096 || /[\0-\x1f\x7f]/u.test(value))
+    throw new Error("vendor CLI executable must be a non-empty path without control characters")
+  return value
+}
+
+function inheritedEnvironmentWithGuard(guard: string): Record<string, string> {
+  const env = Object.fromEntries(
+    Object.entries(process.env).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
+  )
+  env[guard] = "1"
+  return env
+}
+
+/** Launch the installed vendor CLI unchanged. This path does not apply Runrail run policies. */
+export async function runVendorCliPassthrough(
+  vendor: RunrailVendorCli,
+  args: readonly string[],
+  options: VendorCliPassthroughOptions = {},
+): Promise<number> {
+  if (!isVendorCliCommand(vendor)) throw new Error("unsupported vendor CLI")
+  if (!Array.isArray(args) || args.some((arg) => typeof arg !== "string" || arg.includes("\0")))
+    throw new TypeError("vendor CLI arguments must be strings without NUL bytes")
+  const config = VENDOR_CLI_CONFIG[vendor]
+  if (process.env[config.recursionGuard] !== undefined)
+    throw new Error(`recursive ${vendor} passthrough launch refused`)
+  const command = passthroughExecutable(options.command ?? process.env[config.executableEnv] ?? config.executable)
+  const cwd = options.cwd ?? process.cwd()
+  if (typeof cwd !== "string" || cwd.length === 0 || cwd.length > 4_096 || /[\0-\x1f\x7f]/u.test(cwd))
+    throw new Error("vendor CLI working directory is invalid")
+  const child = Bun.spawn([command, ...args], {
+    cwd,
+    env: inheritedEnvironmentWithGuard(config.recursionGuard),
     stdin: "inherit",
     stdout: "inherit",
     stderr: "inherit",
@@ -2200,6 +2270,8 @@ Run work
   run         Run one task: runrail run --backend <backend> --cwd <path> [task]
   console     A terminal workbench for a session in a workspace
   pi          Run Pi with its own arguments, unchanged
+  claude      Run Claude Code with its native CLI, unchanged
+  codex       Run Codex with its native CLI, unchanged
   new         Start an app from a starter: runrail new <dir> [--starter nifra|vite|next|empty]
 
 Sessions (run and console save each one unless --no-session)
@@ -2234,11 +2306,29 @@ runrail --version prints the version; runrail --help prints this.`
 
 const HELP_FLAGS: ReadonlySet<string> = new Set(["--help", "-h", "help"])
 
-/** Help or the version, asked for anywhere but inside Pi's own arguments. */
+function isVendorCliCommand(value: string | undefined): value is RunrailVendorCli {
+  return value === "claude" || value === "codex"
+}
+
+export interface VendorCliInvocation {
+  readonly vendor: RunrailVendorCli
+  readonly args: readonly string[]
+}
+
+/** Parse only Runrail's namespace; vendor arguments remain opaque and ordered. */
+export function parseVendorCliInvocation(argv: readonly string[]): VendorCliInvocation | undefined {
+  if (!Array.isArray(argv) || argv.some((arg) => typeof arg !== "string" || arg.includes("\0")))
+    throw new TypeError("vendor CLI arguments must be strings without NUL bytes")
+  const vendor = argv[0]
+  if (!isVendorCliCommand(vendor)) return undefined
+  return Object.freeze({ vendor, args: Object.freeze([...argv.slice(1)]) })
+}
+
+/** Help or the version, asked for anywhere but inside a native CLI's arguments. */
 function informationAsked(argv: readonly string[]): "help" | "version" | undefined {
   if (argv[0] === "--version" || argv[0] === "-v" || argv[0] === "version") return argv.length === 1 ? "version" : undefined
   if (argv[0] !== undefined && HELP_FLAGS.has(argv[0])) return "help"
-  if (argv[0] === "pi") return undefined
+  if (argv[0] === "pi" || isVendorCliCommand(argv[0])) return undefined
   return argv.slice(1).some((arg) => arg === "--help" || arg === "-h") ? "help" : undefined
 }
 
@@ -2263,8 +2353,13 @@ export async function runCliMain(argv: readonly string[] = process.argv.slice(2)
     process.exitCode = 2
     return
   }
-  if (claudeAgentSdkSource() === "missing") useDownloadedClaudeAgentSdk()
   try {
+    const vendorInvocation = parseVendorCliInvocation(argv)
+    if (vendorInvocation !== undefined) {
+      process.exitCode = await runVendorCliPassthrough(vendorInvocation.vendor, vendorInvocation.args)
+      return
+    }
+    if (claudeAgentSdkSource() === "missing") useDownloadedClaudeAgentSdk()
     if (argv[0] === "new") {
       const stop = new AbortController()
       process.once("SIGINT", () => stop.abort())

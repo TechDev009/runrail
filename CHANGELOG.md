@@ -4,6 +4,17 @@ All notable changes to Runrail will be documented here.
 
 ## [Unreleased]
 
+- Add `runrail claude` and `runrail codex` launch commands that preserve the
+  installed vendor CLIs' arguments, terminal streams, working directory, and
+  exit codes. Vendor authentication and execution policy stay caller-owned;
+  Runrail-managed sessions remain available through the `run` backends.
+- Add `--harness-fast-mode on|off` for managed Claude Code and Codex sessions;
+  an explicit `off` selects the standard service tier even when Codex has a
+  saved fast-mode preference.
+- Keep structured Claude Code and Codex questions pending until complete
+  answers arrive. Callers can stop the run instead of declining an unanswered
+  form.
+
 ## [0.2.0] - 2026-10-30
 
 Recall by meaning, sign-in to remote MCP servers, connectors on more routes,

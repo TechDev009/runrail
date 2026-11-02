@@ -9,8 +9,8 @@
 
 export const QUESTION_ACTION = "question"
 export const QUESTION_CAPABILITY = "user.input"
-/** A question is settled by the person's answers or their refusal, whatever the permission mode. */
-export const QUESTION_NEEDS_ANSWERS = "a question needs the person's answers; answer it or decline it"
+/** A structured question is settled by complete answers; the person can stop the run instead. */
+export const QUESTION_NEEDS_ANSWERS = "a structured question needs the person's answers; answer it or stop the run"
 export const FOLLOW_UP_UNSUPPORTED = "this coding tool cannot be asked for more questions"
 
 const MAX_QUESTIONS = 8

@@ -298,9 +298,9 @@ for await (const line of input) {
       emit({ id: pendingApprovalId, method: "item/commandExecution/requestApproval", params: { kind: "command", threadId: subAgentThread, turnId: "fixture-sub-turn", itemId: "sub-command", startedAtMs: Date.now(), environmentId: null, command: "ls", cwd: "/workspace", reason: "fixture command" } })
       continue
     }
-    if ((mode === "question" || mode === "question-withdrawn") && pendingQuestionId === undefined) {
+    if ((mode === "question" || mode === "question-non-blocking" || mode === "question-withdrawn") && pendingQuestionId === undefined) {
       pendingQuestionId = `question-${turnCount}`
-      emit({ id: pendingQuestionId, method: "item/tool/requestUserInput", params: { threadId, turnId, itemId: `ask-${turnCount}`, isBlocking: true, questions: [{ id: "env", header: "Target", question: "Deploy where?", options: [{ label: "staging", description: "Safe" }, { label: "prod", description: "Live" }] }, { id: "token", header: "Token", question: "Paste the token", isSecret: true, options: null }] } })
+      emit({ id: pendingQuestionId, method: "item/tool/requestUserInput", params: { threadId, turnId, itemId: `ask-${turnCount}`, isBlocking: mode !== "question-non-blocking", questions: [{ id: "env", header: "Target", question: "Deploy where?", options: [{ label: "staging", description: "Safe" }, { label: "prod", description: "Live" }] }, { id: "token", header: "Token", question: "Paste the token", isSecret: true, options: null }] } })
       if (mode === "question-withdrawn") {
         emit({ method: "serverRequest/resolved", params: { threadId, requestId: pendingQuestionId } })
         pendingQuestionId = undefined

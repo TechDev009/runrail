@@ -343,7 +343,7 @@ describe("Codex app-server adapter", () => {
 
     test("approving it without answers is refused, and it keeps waiting for the person", async () => {
       const { reply, resolved } = await ask("question", async (backend, sessionId, approvalId) => {
-        await expect(backend.resolveApproval(sessionId, approvalId, true)).rejects.toThrow("answer it or decline it")
+        await expect(backend.resolveApproval(sessionId, approvalId, true)).rejects.toThrow("answer it or stop the run")
         expect(backend.setApprovalAnswers(sessionId, approvalId, { env: ["prod"], token: ["t"] })).toBe(true)
         expect(await backend.resolveApproval(sessionId, approvalId, true)).toBe(true)
       })
@@ -360,13 +360,49 @@ describe("Codex app-server adapter", () => {
       expect(reply).toContain(JSON.stringify({ answers: { env: { answers: ["a canary first"] }, token: { answers: ["t"] } } }))
     })
 
-    test("declined, Codex gets no answers and goes on", async () => {
+    test("cannot decline a question; the request stays pending until valid answers arrive", async () => {
       const { reply, resolved } = await ask("question", async (backend, sessionId, approvalId) => {
-        await backend.resolveApproval(sessionId, approvalId, false)
+        await expect(backend.resolveApproval(sessionId, approvalId, false)).rejects.toThrow("answer it or stop the run")
+        expect(backend.approvalNeedsAnswers(sessionId, approvalId)).toBe(true)
+        expect(backend.setApprovalAnswers(sessionId, approvalId, { env: ["staging"], token: ["secret"] })).toBe(true)
+        expect(await backend.resolveApproval(sessionId, approvalId, true)).toBe(true)
       })
-      expect(reply).toContain(JSON.stringify({ answers: {} }))
-      expect(resolved).toMatchObject({ approved: false })
-      expect(resolved).not.toHaveProperty("answers")
+      expect(reply).toContain(JSON.stringify({ answers: { env: { answers: ["staging"] }, token: { answers: ["secret"] } } }))
+      expect(resolved).toMatchObject({ approved: true, answers: { env: ["staging"] } })
+    })
+
+    test("holds Codex's non-blocking request open until it receives the answer", async () => {
+      const backend = createCodexHarness({ command: process.execPath, args: [fixture, "question-non-blocking"], protocol: "app-server" }) as CodexAppServerBackend
+      const session = await backend.createSession({ cwd: "/tmp", sessionId: "codex-question-non-blocking" })
+      const events: AgentEvent[] = []
+      let complete = false
+      let failure: unknown
+      const running = (async () => {
+        try {
+          for await (const event of backend.send({ sessionId: session.id, message: "ask" })) events.push(event)
+        } catch (error) {
+          failure = error
+        } finally {
+          complete = true
+        }
+      })()
+      try {
+        for (let attempt = 0; attempt < 200 && !events.some((event) => event.type === "approval.required"); attempt += 1)
+          await new Promise((resolve) => setTimeout(resolve, 5))
+        const required = events.find((event): event is Extract<AgentEvent, { type: "approval.required" }> => event.type === "approval.required")
+        expect(required).toBeDefined()
+        await new Promise((resolve) => setTimeout(resolve, 25))
+        expect(complete).toBe(false)
+        expect(events.some((event) => event.type === "session.completed")).toBe(false)
+        expect(backend.setApprovalAnswers(session.id, required!.approvalId, { env: ["staging"], token: ["secret"] })).toBe(true)
+        expect(await backend.resolveApproval(session.id, required!.approvalId, true)).toBe(true)
+        await running
+        expect(failure).toBeUndefined()
+        expect(complete).toBe(true)
+        expect(events.at(-1)).toMatchObject({ type: "session.completed" })
+      } finally {
+        await backend.close(session.id)
+      }
     })
 
     test("one Codex settles on its own is withdrawn, not left waiting", async () => {
@@ -412,16 +448,13 @@ describe("Codex app-server adapter", () => {
       expect(events.every((event) => isAgentEvent(event))).toBe(true)
     })
 
-    test("declined, the server hears decline; approved with no answers, cancel", async () => {
+    test("a structured form can be declined using MCP's elicitation response", async () => {
       const declined = await ask("elicitation", async (backend, sessionId, approvalId) => {
-        await backend.resolveApproval(sessionId, approvalId, false)
+        expect(backend.approvalNeedsAnswers(sessionId, approvalId)).toBe(false)
+        await backend.resolveApproval(sessionId, approvalId, false, "not now")
       })
       expect(declined.reply).toContain(JSON.stringify({ action: "decline", content: null, _meta: null }))
-      expect(declined.resolved).not.toHaveProperty("answers")
-      const unanswered = await ask("elicitation", async (backend, sessionId, approvalId) => {
-        await backend.resolveApproval(sessionId, approvalId, true)
-      })
-      expect(unanswered.reply).toContain(JSON.stringify({ action: "cancel", content: null, _meta: null }))
+      expect(declined.resolved).toMatchObject({ approved: false, reason: "not now" })
     })
 
     test("a form with no fields is a plain approval; approved, it is accepted", async () => {

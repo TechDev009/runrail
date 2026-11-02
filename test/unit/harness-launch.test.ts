@@ -32,6 +32,7 @@ describe("harness launch options", () => {
       { model: "" },
       { model: "m".repeat(129) },
       { effort: "extreme" },
+      { fastMode: "on" },
       { permissionMode: "bypassPermissions" },
       { appendSystemPrompt: "" },
       { appendSystemPrompt: "x".repeat(32 * 1024 + 1) },
@@ -98,6 +99,8 @@ describe("harness launch options", () => {
   test("builds Claude Code print-mode arguments", () => {
     const search = ["--allowedTools", "Grep(./**)", "Glob(./**)"]
     expect(claudeCodeLaunchArguments({})).toEqual(search)
+    expect(claudeCodeLaunchArguments({ fastMode: true })).toEqual([...search, "--settings", JSON.stringify({ fastMode: true })])
+    expect(claudeCodeLaunchArguments({ fastMode: false })).toEqual([...search, "--settings", JSON.stringify({ fastMode: false })])
     expect(claudeCodeLaunchArguments({ model: "opus", effort: "minimal", permissionMode: "ask", appendSystemPrompt: "--not-a-flag", mcpConfig: ["a.json", "b.json"], resume: "launch-session" })).toEqual([
       "--mcp-config", "a.json", "b.json",
       ...search,
@@ -121,6 +124,8 @@ describe("harness launch options", () => {
 
   test("builds Codex exec arguments and app-server thread parameters", () => {
     expect(codexExecLaunchArguments({})).toEqual(["exec", "--json", "-"])
+    expect(codexExecLaunchArguments({ fastMode: true })).toEqual(["exec", "--json", "-c", 'service_tier="fast"', "-"])
+    expect(codexExecLaunchArguments({ fastMode: false })).toEqual(["exec", "--json", "-c", 'service_tier="default"', "-"])
     expect(codexExecLaunchArguments({ model: "gpt-fixture", effort: "max", permissionMode: "ask", appendSystemPrompt: 'say "hi"\n[table]' })).toEqual([
       "exec", "--json",
       "-m", "gpt-fixture",

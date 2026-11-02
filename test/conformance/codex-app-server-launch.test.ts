@@ -69,6 +69,16 @@ describe("Codex app-server launch settings", () => {
     await backend.close(session.id)
   })
 
+  test("sets the service tier per turn and explicitly disables saved fast mode", async () => {
+    for (const [fastMode, serviceTier] of [[true, "fast"], [false, "default"]] as const) {
+      const backend = server("echo", { launch: { fastMode } })
+      const session = await backend.createSession({ cwd: "/tmp", sessionId: `codex-fast-mode-${fastMode}` })
+      const echo = JSON.parse(answer(await collect(backend, session.id, "first"))) as Echo
+      expect(echo.turn).toEqual({ threadId: "fixture-codex-thread", serviceTier })
+      await backend.close(session.id)
+    }
+  })
+
   test("Auto starts the thread with Codex's own reviewer answering its approvals (Approve for me)", async () => {
     const backend = server("echo", { launch: { permissionMode: "auto" } })
     const session = await backend.createSession({ cwd: "/tmp", sessionId: "codex-launch-auto" })

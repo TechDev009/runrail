@@ -673,6 +673,7 @@ export class ClaudeAgentSdkBackend implements AgentBackend {
     this.requireSession(sessionId)
     const pending = this.approvals.get(approvalId)
     if (pending === undefined) return false
+    if (!approved && this.approvalIsQuestion(sessionId, approvalId)) throw commandError("COMMAND_AGENT_INVALID", QUESTION_NEEDS_ANSWERS)
     if (approved && this.approvalNeedsAnswers(sessionId, approvalId)) throw commandError("COMMAND_AGENT_INVALID", QUESTION_NEEDS_ANSWERS)
     this.approvals.delete(approvalId)
     pending.cleanup?.()
@@ -690,7 +691,14 @@ export class ClaudeAgentSdkBackend implements AgentBackend {
     return true
   }
 
-  /** A question waiting on answers it has not been given, which approving alone cannot settle. */
+  /** Whether this approval contains structured fields that cannot be declined through this API. */
+  approvalIsQuestion(sessionId: string, approvalId: string): boolean {
+    this.requireSession(sessionId)
+    const pending = this.approvals.get(approvalId)
+    return pending?.elicitation === undefined && pending?.questions !== undefined && pending.questions.length > 0
+  }
+
+  /** A structured question waiting on answers it has not been given, which approving alone cannot settle. */
   approvalNeedsAnswers(sessionId: string, approvalId: string): boolean {
     this.requireSession(sessionId)
     const pending = this.approvals.get(approvalId)
@@ -936,7 +944,7 @@ export class ClaudeAgentSdkBackend implements AgentBackend {
       abortController: abort,
       spawnClaudeCodeProcess: (spawnOptions) => this.spawnProcess(spawnOptions, session.cwd),
       toolConfig: CLAUDE_TOOL_CONFIG,
-      settings: CLAUDE_SETTINGS,
+      settings: Object.freeze({ ...CLAUDE_SETTINGS, ...(this.launch.fastMode === undefined ? {} : { fastMode: this.launch.fastMode }) }),
     }
     let query: ClaudeSdkQuery
     try {
