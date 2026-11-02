@@ -4,6 +4,8 @@ All notable changes to Runrail will be documented here.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-11-02
+
 - Add `runrail claude` and `runrail codex` launch commands that preserve the
   installed vendor CLIs' arguments, terminal streams, working directory, and
   exit codes. Vendor authentication and execution policy stay caller-owned;
