@@ -7,12 +7,18 @@ name: Publish
 on:
   release:
     types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to publish
+        required: true
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: publish-${{ github.event.release.tag_name }}
+  group: publish-${{ github.event.release.tag_name || inputs.tag }}
   cancel-in-progress: false
 
 jobs:
@@ -38,7 +44,7 @@ jobs:
       - name: Download the release's package
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.event.release.tag_name }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
         run: |
           version="${TAG#v}"
           mkdir release
@@ -48,7 +54,7 @@ jobs:
 
       - name: Publish to npm
         env:
-          PRERELEASE: ${{ github.event.release.prerelease }}
+          PRERELEASE: ${{ github.event.release.prerelease || contains(inputs.tag, '-') }}
         run: |
           if npm view "runrail@$VERSION" version >/dev/null 2>&1; then
             echo "runrail $VERSION is on npm already"
@@ -56,12 +62,12 @@ jobs:
           fi
           tag=latest
           if [ "$PRERELEASE" = "true" ]; then tag=next; fi
-          npm publish "release/runrail-$VERSION.tgz" --access public --provenance --tag "$tag"
+          npm publish "./release/runrail-$VERSION.tgz" --access public --provenance --tag "$tag"
 
   # The formula installs the release's executables; a prerelease gets none.
   homebrew:
     name: Homebrew formula
-    if: ${{ !github.event.release.prerelease }}
+    if: ${{ github.event_name == 'release' && !github.event.release.prerelease }}
     runs-on: ubuntu-latest
     environment: publish
     steps:
