@@ -84,7 +84,7 @@ import { agentSdkDirectory, useDownloadedClaudeAgentSdk } from "./backend/claude
 import { offerAgentSdk, parseSdkCliRequest, runSdkCli, type SdkCliRequest } from "./sdk-cli.ts"
 import type { TranscriptStore } from "./transcript/store.ts"
 import { terminalText } from "./workbench/terminal-text.ts"
-export type RunrailBackendName = "replay" | "native" | "pi" | "codex" | "claude-code" | "copilot" | "opencode" | "gemini" | "goose"
+export type RunrailBackendName = "replay" | "native" | "pi" | "codex" | "claude-code" | "copilot" | "opencode" | "gemini" | "goose" | "grok"
 export type RunrailVendorCli = "claude" | "codex"
 export type RunrailCommand = "run" | "pi" | "backends" | "models" | "providers" | "harnesses" | "compatibility" | "plugins" | "packages" | "serve" | "control" | "console" | "benchmark" | "mcp" | "browser-mcp" | "connectors-mcp" | "threads-mcp" | "computer-mcp" | "images-mcp" | "login" | "logout" | "auth" | "service" | "sessions" | "export" | "doctor" | "sdk" | "eval"
 export type VerificationName = "check" | "assure" | "test"
@@ -396,7 +396,7 @@ export function parseCliArgs(argv: readonly string[], env: Readonly<Record<strin
   }
   const command = argv[0]
   if (command !== "run" && command !== "serve" && command !== "control" && command !== "console")
-    throw new Error("usage: runrail run|serve|control|console|sessions|export|doctor|eval|sdk|benchmark|mcp|providers|harnesses|compatibility|login|logout|auth --backend replay|native|pi|codex|claude-code|copilot|opencode|gemini|goose --cwd <path> [task]")
+    throw new Error("usage: runrail run|serve|control|console|sessions|export|doctor|eval|sdk|benchmark|mcp|providers|harnesses|compatibility|login|logout|auth --backend replay|native|pi|codex|claude-code|copilot|opencode|gemini|goose|grok --cwd <path> [task]")
   let cwd: string | undefined
   let backend: RunrailBackendName = "native"
   const requiredCapabilities: string[] = []
@@ -506,7 +506,7 @@ let authToken: string | undefined
     if (arg === "--cwd") cwd = value()
     else if (arg === "--backend") {
       const next = value()
-      if (next !== "replay" && next !== "native" && next !== "pi" && next !== "codex" && next !== "claude-code" && next !== "copilot" && next !== "opencode" && next !== "gemini" && next !== "goose") throw new Error("invalid backend")
+      if (next !== "replay" && next !== "native" && next !== "pi" && next !== "codex" && next !== "claude-code" && next !== "copilot" && next !== "opencode" && next !== "gemini" && next !== "goose" && next !== "grok") throw new Error("invalid backend")
       backend = next
     } else if (arg === "--harness-command") harnessCommand = boundedText(value(), "harness-command", 256)
     else if (arg === "--harness-persistent") harnessPersistent = true
@@ -707,7 +707,7 @@ if (checkpoints && command !== "control") throw new Error("--checkpoints require
   if (harnessPersistent && backend !== "codex" && backend !== "claude-code") throw new Error("--harness-persistent requires the Codex or Claude Code backend")
   if (harnessProtocol === "app-server" && backend !== "codex") throw new Error("--harness-protocol app-server requires the Codex backend")
   const acpRoute = isAcpRouteBackend(backend)
-  if (harnessProtocol !== undefined && acpRoute) throw new Error(`--harness-protocol does not apply to the ${({ copilot: "Copilot", opencode: "OpenCode", gemini: "Gemini CLI", goose: "Goose" } as Record<string, string>)[backend]} backend`)
+  if (harnessProtocol !== undefined && acpRoute) throw new Error(`--harness-protocol does not apply to the ${({ copilot: "Copilot", opencode: "OpenCode", gemini: "Gemini CLI", goose: "Goose", grok: "Grok Build" } as Record<string, string>)[backend]} backend`)
   if ((harnessProtocol === "sdk" || harnessProtocol === "print") && backend !== "claude-code") throw new Error(`--harness-protocol ${harnessProtocol} requires the Claude Code backend`)
   if (harnessProtocol === "sdk" && (harnessPersistent || harnessArgs.length > 0)) throw new Error("--harness-protocol sdk cannot be combined with --harness-persistent or --harness-arg")
   const harnessLaunchRequested = harnessEffort !== undefined || harnessFastMode !== undefined || harnessPermissionMode !== undefined || harnessAppendSystemPrompt !== undefined || harnessMcpConfig.length > 0 || harnessResume !== undefined
@@ -2299,7 +2299,7 @@ Inspect
   doctor      Check this machine for Runrail: [--cwd <path>] [--json]
   sdk         Anthropic's Claude Agent SDK, so Claude Code asks before tools: runrail sdk status|install
 
-Backends: replay, native, pi, codex, claude-code, copilot, opencode, gemini, goose
+Backends: replay, native, pi, codex, claude-code, copilot, opencode, gemini, goose, grok
 Docs: https://github.com/TechDev009/runrail#readme
 
 runrail --version prints the version; runrail --help prints this.`

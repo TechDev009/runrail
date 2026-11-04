@@ -45,11 +45,11 @@ export interface HarnessProbeOptions {
   readonly models?: boolean
 }
 
-export type HarnessProbeTarget = "claude-code" | "codex" | "copilot" | "opencode" | "gemini" | "goose" | "pi"
+export type HarnessProbeTarget = "claude-code" | "codex" | "copilot" | "opencode" | "gemini" | "goose" | "grok" | "pi"
 
-export const HARNESS_PROBE_TARGETS: readonly HarnessProbeTarget[] = Object.freeze(["claude-code", "codex", "copilot", "opencode", "gemini", "goose", "pi"])
+export const HARNESS_PROBE_TARGETS: readonly HarnessProbeTarget[] = Object.freeze(["claude-code", "codex", "copilot", "opencode", "gemini", "goose", "grok", "pi"])
 
-const DEFAULT_COMMAND: Readonly<Record<HarnessProbeTarget, string>> = Object.freeze({ "claude-code": "claude", codex: "codex", copilot: "copilot", opencode: "opencode", gemini: "gemini", goose: "goose", pi: "pi" })
+const DEFAULT_COMMAND: Readonly<Record<HarnessProbeTarget, string>> = Object.freeze({ "claude-code": "claude", codex: "codex", copilot: "copilot", opencode: "opencode", gemini: "gemini", goose: "goose", grok: "grok", pi: "pi" })
 const DEFAULT_TIMEOUT_MS = 5_000
 const MAX_TIMEOUT_MS = 30_000
 const MAX_COMMAND_OUTPUT_BYTES = 64 * 1024
@@ -62,7 +62,7 @@ const EFFORT = /^[a-z][a-z0-9-]{0,31}$/
 const NOT_INSTALLED: HarnessProbe = Object.freeze({ installed: false })
 
 export function isHarnessProbeTarget(value: unknown): value is HarnessProbeTarget {
-  return value === "claude-code" || value === "codex" || value === "copilot" || value === "opencode" || value === "gemini" || value === "goose" || value === "pi"
+  return value === "claude-code" || value === "codex" || value === "copilot" || value === "opencode" || value === "gemini" || value === "goose" || value === "grok" || value === "pi"
 }
 
 export async function probeHarness(target: HarnessProbeTarget, options: HarnessProbeOptions = {}): Promise<HarnessProbe> {
@@ -72,7 +72,7 @@ export async function probeHarness(target: HarnessProbeTarget, options: HarnessP
   if (target === "codex") return probeCodex(options.commands?.codex === undefined ? { ...probe, argv: Object.freeze([await resolveCodexCommand({ ...(options.env === undefined ? {} : { env: options.env }), timeoutMs: probe.timeoutMs })]) } : probe)
   if (target === "copilot") return probeCopilot(probe)
   if (target === "opencode") return probeOpenCode(probe)
-  if (target === "gemini" || target === "goose") return probeVersionOnly(probe)
+  if (target === "gemini" || target === "goose" || target === "grok") return probeVersionOnly(probe)
   return probePi(probe)
 }
 

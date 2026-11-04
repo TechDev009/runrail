@@ -12,8 +12,10 @@ import {
   createFileVendorSessionStore,
   createGeminiHarness,
   createGooseHarness,
+  createGrokHarness,
   createOpenCodeHarness,
   geminiSettingArguments,
+  grokSettingArguments,
   openCodePermission,
   type AcpAgentBackendOptions,
   type CopilotHarnessOptions,
@@ -698,11 +700,36 @@ describe("OpenCode, Gemini CLI, and Goose presets", () => {
     await stubborn.close(fourth.id)
   })
 
+  test("Grok Build puts the model and effort before its stdio subcommand and signs in with its own method", async () => {
+    expect(grokSettingArguments({ model: "grok-build", effort: "high" })).toEqual(["--model", "grok-build", "--reasoning-effort", "high", "stdio"])
+    expect(grokSettingArguments({})).toEqual(["stdio"])
+    const grok = createGrokHarness({ command: process.execPath, args: [fixture, "echo", "agent"], launch: { model: "grok-build" } })
+    expect(grok.info.capabilities).not.toContain("fork")
+    const session = await grok.createSession({ cwd: "/tmp", sessionId: "grok-model" })
+    expect(echo(await collect(grok, session.id, "go")).argv).toEqual(["agent", "--model", "grok-build", "stdio"])
+    await grok.close(session.id)
+  })
+
+  test("a Grok Build that refuses the sign-in fails with its own code and without echoing what it said", async () => {
+    const grok = createGrokHarness({ command: process.execPath, args: [fixture, "auth-refused", "agent"] })
+    const session = await grok.createSession({ cwd: "/tmp", sessionId: "grok-refused" })
+    await expect(collect(grok, session.id, "go")).rejects.toMatchObject({ code: "COMMAND_AGENT_AUTH_FAILED", message: expect.not.stringContaining("sk-fixture-echoed") })
+    await grok.close(session.id)
+  })
+
+  test("Grok Build refuses any permission mode but full access, since it never asks over ACP", () => {
+    for (const permissionMode of ["plan", "ask", "accept-edits", "auto"] as const) {
+      expect(() => createGrokHarness({ command: process.execPath, launch: { permissionMode } })).toThrow(/cannot ask before it edits files/)
+    }
+    expect(() => createGrokHarness({ command: process.execPath, launch: { permissionMode: "bypass" } })).not.toThrow()
+    expect(() => createGrokHarness({ command: process.execPath })).not.toThrow()
+  })
+
   test("each preset is a default harness and backend, replacing its JSONL candidate", () => {
     const harnesses = new Map(createDefaultHarnessAdapters().map((adapter) => [adapter.descriptor.id, adapter.descriptor]))
-    for (const id of ["opencode", "gemini", "goose"]) expect([id, harnesses.get(id)?.protocolVersion]).toEqual([id, "acp.v1"])
+    for (const id of ["opencode", "gemini", "goose", "grok"]) expect([id, harnesses.get(id)?.protocolVersion]).toEqual([id, "acp.v1"])
     expect(harnesses.get("aider")?.protocolVersion).toBe("runrail.jsonl")
     const backends = createDefaultBackendRegistry().list().map((adapter) => adapter.name)
-    expect(backends).toEqual(expect.arrayContaining(["copilot", "opencode", "gemini", "goose"]))
+    expect(backends).toEqual(expect.arrayContaining(["copilot", "opencode", "gemini", "goose", "grok"]))
   })
 })

@@ -5,11 +5,11 @@ import { isImageRoute, type ImageRoute } from "../images/models.ts"
 import { writeFileAtomic } from "../runtime/atomic-write.ts"
 
 /** Coding tools a connection can stand for. Each is driven through its own CLI. */
-export type ToolConnectionTool = "claude-code" | "codex" | "copilot" | "opencode" | "gemini" | "goose" | "pi"
+export type ToolConnectionTool = "claude-code" | "codex" | "copilot" | "opencode" | "gemini" | "goose" | "grok" | "pi"
 /** `subscription`: the tool's own sign-in. `api-key`: a key Runrail keeps for this connection. */
 export type ToolConnectionAuthMode = "subscription" | "api-key"
 
-export const TOOL_CONNECTION_TOOLS: readonly ToolConnectionTool[] = Object.freeze(["claude-code", "codex", "copilot", "opencode", "gemini", "goose", "pi"])
+export const TOOL_CONNECTION_TOOLS: readonly ToolConnectionTool[] = Object.freeze(["claude-code", "codex", "copilot", "opencode", "gemini", "goose", "grok", "pi"])
 /** Tools that take an API key Runrail keeps. The others reach models only through their sign-in. */
 export const TOOL_CONNECTION_KEY_TOOLS: readonly ToolConnectionTool[] = Object.freeze(["claude-code", "codex", "gemini"])
 /** Tools that can sign in as a separate account in a config folder of the connection's own. */

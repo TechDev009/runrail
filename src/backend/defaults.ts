@@ -24,6 +24,7 @@ import { createCopilotHarness } from "../harness/copilot.ts"
 import { createOpenCodeHarness } from "../harness/opencode.ts"
 import { createGeminiHarness } from "../harness/gemini.ts"
 import { createGooseHarness } from "../harness/goose.ts"
+import { createGrokHarness } from "../harness/grok.ts"
 import type { AcpAgentBackend, AcpMcpServer } from "./acp-agent.ts"
 import { parseHarnessLaunchOptions } from "../harness/launch.ts"
 import { createFileVendorSessionStore, type VendorSessionStore } from "../harness/vendor-session-store.ts"
@@ -57,6 +58,7 @@ export interface DefaultBackendFactories {
   readonly opencode?: (context: RunrailBackendContext) => AgentBackend | PromiseLike<AgentBackend>
   readonly gemini?: (context: RunrailBackendContext) => AgentBackend | PromiseLike<AgentBackend>
   readonly goose?: (context: RunrailBackendContext) => AgentBackend | PromiseLike<AgentBackend>
+  readonly grok?: (context: RunrailBackendContext) => AgentBackend | PromiseLike<AgentBackend>
 }
 
 /** Shipped adapters. A caller can replace any factory without changing registry semantics. */
@@ -147,7 +149,13 @@ export function createDefaultBackendRegistry(
     createSecurityManifest(["filesystem.read", "filesystem.write", "process.exec", "network.request"]),
     factories.goose ?? ((context) => createAcpRouteBackend(context, "goose", createGooseHarness)),
   )
-  return createBackendRegistry([native, pi, replay, codex, claudeCode, copilot, opencode, gemini, goose])
+  const grok = adapter(
+    "grok",
+    [...externalCapabilities, "approvals"],
+    createSecurityManifest(["filesystem.read", "filesystem.write", "process.exec", "network.request"]),
+    factories.grok ?? ((context) => createAcpRouteBackend(context, "grok", createGrokHarness)),
+  )
+  return createBackendRegistry([native, pi, replay, codex, claudeCode, copilot, opencode, gemini, goose, grok])
 }
 
 function adapter(
@@ -268,7 +276,7 @@ async function createClaudeCodeBackend(context: RunrailBackendContext): Promise<
 }
 
 /** Backends that drive a coding tool over the Agent Client Protocol. */
-export const ACP_ROUTE_BACKENDS: readonly string[] = Object.freeze(["copilot", "opencode", "gemini", "goose"])
+export const ACP_ROUTE_BACKENDS: readonly string[] = Object.freeze(["copilot", "opencode", "gemini", "goose", "grok"])
 
 export function isAcpRouteBackend(name: string): boolean {
   return ACP_ROUTE_BACKENDS.includes(name)
@@ -277,7 +285,7 @@ export function isAcpRouteBackend(name: string): boolean {
 type AcpRouteOptions = Pick<Parameters<typeof createCopilotHarness>[0] & object, "command" | "args" | "auth" | "launch" | "mcpServers" | "vendorSessions" | "onLive">
 
 /**
- * A coding tool in its Agent Client Protocol mode (Copilot, OpenCode, Gemini, Goose). A named command stands in
+ * A coding tool in its Agent Client Protocol mode (Copilot, OpenCode, Gemini, Goose, Grok). A named command stands in
  * for the tool's own (a wrapper, another install); the protocol stays the same, so there is no
  * other mode to pick.
  */

@@ -74,6 +74,7 @@ const TOOL_NAMES: Readonly<Record<ToolConnectionTool, string>> = Object.freeze({
   opencode: "OpenCode",
   gemini: "Gemini CLI",
   goose: "Goose",
+  grok: "Grok Build",
   pi: "Pi",
 })
 

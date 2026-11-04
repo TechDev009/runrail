@@ -3,7 +3,7 @@
  * configuration only; `runner.ts` turns one into a run.
  */
 
-export const SETUP_ROUTES = ["native", "claude-code", "codex", "pi", "copilot", "opencode", "gemini", "goose", "replay"] as const
+export const SETUP_ROUTES = ["native", "claude-code", "codex", "pi", "copilot", "opencode", "gemini", "goose", "grok", "replay"] as const
 export type SetupRoute = (typeof SETUP_ROUTES)[number]
 export const SETUP_EFFORTS = ["off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"] as const
 export type SetupEffort = (typeof SETUP_EFFORTS)[number]

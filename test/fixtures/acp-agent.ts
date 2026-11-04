@@ -67,7 +67,7 @@ for await (const line of input) {
   }
 
   if (method === "initialize") {
-    emit({ jsonrpc: "2.0", id: value.id, result: { protocolVersion: mode === "old-protocol" ? 0 : 1, agentCapabilities: { loadSession: mode !== "no-load", promptCapabilities: { image: true }, ...(argv.includes("--fixture-fork") ? { sessionCapabilities: { fork: {} } } : {}) }, agentInfo: { name: "Fixture", version: "1.0.62" }, authMethods: [{ id: "fixture-login", name: "Log in" }, { id: "gemini-api-key", name: "Gemini API key" }] } })
+    emit({ jsonrpc: "2.0", id: value.id, result: { protocolVersion: mode === "old-protocol" ? 0 : 1, agentCapabilities: { loadSession: mode !== "no-load", promptCapabilities: { image: true }, ...(argv.includes("--fixture-fork") ? { sessionCapabilities: { fork: {} } } : {}) }, agentInfo: { name: "Fixture", version: "1.0.62" }, authMethods: [{ id: "fixture-login", name: "Log in" }, { id: "gemini-api-key", name: "Gemini API key" }, { id: "grok.com", name: "Grok" }] } })
     continue
   }
   if (method === "authenticate") {

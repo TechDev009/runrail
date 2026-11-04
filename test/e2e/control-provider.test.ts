@@ -25,7 +25,7 @@ describe("provider and harness control RPC", () => {
       expect(providerPayload.result?.map((provider) => provider.id)).toEqual(["anthropic", "bedrock", "google", "llama.cpp", "openai", "openai-compatible", "vertex", "xai"])
       const harnesses = await rpc(server.handle.url, token, "harness.list")
       const harnessPayload = await harnesses.json() as { readonly result?: readonly { readonly id: string }[] }
-      expect(harnessPayload.result?.map((harness) => harness.id)).toEqual(["aider", "claude-code", "codex", "copilot", "gemini", "goose", "opencode", "pi", "pty"])
+      expect(harnessPayload.result?.map((harness) => harness.id)).toEqual(["aider", "claude-code", "codex", "copilot", "gemini", "goose", "grok", "opencode", "pi", "pty"])
       const negotiation = await rpc(server.handle.url, token, "harness.negotiate", { id: "pi", features: ["sessions", "mcp"] })
       expect(await negotiation.json()).toMatchObject({ ok: true, result: { granted: ["sessions"], unsupported: ["mcp"] } })
       const discovered = await rpc(server.handle.url, token, "provider.discover", { provider: "openai", endpoint: discovery.url.toString(), credentialEnvironment: "RUNRAIL_FIXTURE_PROVIDER_API_KEY" })

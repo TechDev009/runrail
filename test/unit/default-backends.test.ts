@@ -6,7 +6,7 @@ import { createDefaultBackendRegistry } from "../../src/backend/defaults.ts"
 
 test("default backend registry describes the shipped adapters", () => {
   const registry = createDefaultBackendRegistry()
-  expect(registry.list().map((adapter) => adapter.name)).toEqual(["claude-code", "codex", "copilot", "gemini", "goose", "native", "opencode", "pi", "replay"])
+  expect(registry.list().map((adapter) => adapter.name)).toEqual(["claude-code", "codex", "copilot", "gemini", "goose", "grok", "native", "opencode", "pi", "replay"])
   for (const name of ["opencode", "gemini", "goose"]) expect([name, registry.get(name)?.capabilities]).toEqual([name, registry.get("copilot")?.capabilities])
   expect(registry.get("copilot")?.capabilities).toEqual(["approvals", "reload", "repair", "sessions", "streaming", "tools", "verification"])
   expect(registry.get("copilot")?.securityManifest?.requested).toEqual(expect.arrayContaining(["process.exec", "network.request"]))

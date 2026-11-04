@@ -206,7 +206,7 @@ describe("coding tool status", () => {
     const registry = new HarnessRegistry(createDefaultHarnessAdapters())
     const status = await registry.probe({ commands: { "claude-code": command("claude-signed-out"), codex: command("codex-normal"), copilot: command("copilot-normal"), opencode: { command: missing }, gemini: { command: missing }, goose: { command: missing }, pi: { command: missing } } })
     const byId = new Map(status.map((entry) => [entry.descriptor.id, entry]))
-    expect([...byId.keys()]).toEqual(["aider", "claude-code", "codex", "copilot", "gemini", "goose", "opencode", "pi", "pty"])
+    expect([...byId.keys()]).toEqual(["aider", "claude-code", "codex", "copilot", "gemini", "goose", "grok", "opencode", "pi", "pty"])
     expect(byId.get("copilot")).toEqual({ descriptor: byId.get("copilot")!.descriptor, available: true, version: "1.0.62", efforts: COPILOT_EFFORTS, freeTextModel: true })
     expect(byId.get("claude-code")).toMatchObject({ available: true, reason: "signed-out", signedIn: false, version: "2.1.227" })
     expect(byId.get("codex")).toMatchObject({ available: true, signedIn: true, version: "0.155.1", efforts: ["low", "high", "medium"] })

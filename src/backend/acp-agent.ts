@@ -76,6 +76,11 @@ export interface AcpAgentBackendOptions {
    */
   readonly authenticate?: () => Promise<AcpAuthentication>
   /**
+   * The permission modes the agent can really enforce. A thread in any other mode is refused at
+   * start instead of running with less protection than the person chose.
+   */
+  readonly enforcedPermissionModes?: readonly HarnessPermissionMode[]
+  /**
    * How long a turn stays open for updates after the agent answered the prompt, once they stop.
    * ACP puts every update first; OpenCode sends the end of its reply after the answer.
    */
@@ -228,6 +233,10 @@ export class AcpAgentBackend implements AgentBackend {
       this.launch = parseHarnessLaunchOptions(options.launch)
     } catch (error) {
       throw commandError("COMMAND_AGENT_INVALID", error instanceof HarnessLaunchError ? error.message : "launch options are invalid")
+    }
+    const enforced = options.enforcedPermissionModes
+    if (enforced !== undefined && this.launch.permissionMode !== undefined && !enforced.includes(this.launch.permissionMode)) {
+      throw commandError("COMMAND_AGENT_INVALID", `${options.label} cannot ask before it edits files or runs commands; run this thread with full access, or pick another tool`)
     }
     if (this.launch.mcpConfig !== undefined || this.launch.allowedTools !== undefined) throw commandError("COMMAND_AGENT_INVALID", "this route takes no MCP configuration or allowed tools")
     if (this.launch.addDirs !== undefined) throw commandError("COMMAND_AGENT_INVALID", "this route takes no related folders")

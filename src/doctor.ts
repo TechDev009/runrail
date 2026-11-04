@@ -44,7 +44,7 @@ export interface GitAnswer {
 
 export const MIN_BUN_VERSION = "1.3.0"
 const COMMAND_TIMEOUT_MS = 5_000
-const TOOL_NAMES: Readonly<Record<HarnessProbeTarget, string>> = Object.freeze({ "claude-code": "Claude Code", codex: "Codex", copilot: "GitHub Copilot CLI", opencode: "OpenCode", gemini: "Gemini CLI", goose: "Goose", pi: "Pi" })
+const TOOL_NAMES: Readonly<Record<HarnessProbeTarget, string>> = Object.freeze({ "claude-code": "Claude Code", codex: "Codex", copilot: "GitHub Copilot CLI", opencode: "OpenCode", gemini: "Gemini CLI", goose: "Goose", grok: "Grok Build", pi: "Pi" })
 
 export async function runDoctor(options: DoctorOptions): Promise<readonly DoctorCheck[]> {
   const probe = options.probe ?? ((target: HarnessProbeTarget) => probeHarness(target, { models: false, timeoutMs: COMMAND_TIMEOUT_MS }).catch((): HarnessProbe => ({ installed: false })))

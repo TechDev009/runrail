@@ -31,7 +31,7 @@ test("workbench actions expose bounded session and review controls", async () =>
     const workbench = new RunrailWorkbench(controller, { resources, diffReview: diff, agentCoordinator: agents, width: 50, height: 10 })
     try {
       expect(workbench.view().providers.map((provider) => provider.id)).toEqual(["anthropic", "bedrock", "google", "llama.cpp", "openai", "openai-compatible", "vertex", "xai"])
-      expect(workbench.view().harnesses.map((harness) => harness.id)).toEqual(["aider", "claude-code", "codex", "copilot", "gemini", "goose", "opencode", "pi", "pty"])
+      expect(workbench.view().harnesses.map((harness) => harness.id)).toEqual(["aider", "claude-code", "codex", "copilot", "gemini", "goose", "grok", "opencode", "pi", "pty"])
       await workbench.dispatch({ type: "text", text: "finish" })
       await workbench.dispatch({ type: "submit" })
       await workbench.waitForIdle()
