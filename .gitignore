@@ -37,3 +37,6 @@ coverage/
 /.windsurfrules
 /CLAUDE.md
 /GEMINI.md
+
+# Launch assets stay local
+/product-hunt-assets/

@@ -74,6 +74,7 @@ import { checkConnection, connectionCheckStatus, type ConnectionCheck } from "./
 import { SignInError } from "./auth/signin-types.ts"
 import { resolveAccountsRoot } from "./accounts/storage.ts"
 import { canonicalMcpUrl, McpOAuth, type McpClient } from "./mcp/oauth.ts"
+import { isMcpVariableId, McpVariableStore } from "./mcp/variables.ts"
 import { MAX_SIGN_IN_STATUS_WAIT_MS, type SignInManager, type SignInSnapshot } from "./auth/signin.ts"
 import { ShareError, advanceShareCursor, assertShareLive, createContentFreeShareBundle, createShareReference, parseShareAccessGrant, parseShareArtifact, revokeShare, type ShareMode, type SharePayloadPolicy, type ShareRole } from "./share/index.ts"
 import { presentControlEvent } from "./tools/presentation.ts"
@@ -258,6 +259,8 @@ interface ControlServices {
   readonly logins: ToolLogins
   /** Sign-ins to remote MCP servers; present with a credential vault. */
   readonly mcpOAuth?: McpOAuth
+  /** Values kept for the variables MCP servers name; present with a credential vault. */
+  readonly mcpVariables?: McpVariableStore
   readonly githubCli?: string
   /** `codehosts.json` in the accounts folder, so every engine sharing that folder sees one answer per host. */
   readonly codeHosts: CodeHostStore
@@ -371,6 +374,7 @@ async function serveControl(
   const secretVault: { vault?: CredentialVault } = {}
   // Made before the session, which starts the behavior file's MCP servers with any saved sign-in.
   const mcpOAuth = options.nativeCredentialVault === undefined ? undefined : new McpOAuth({ vault: options.nativeCredentialVault, root: options.nativeAccountsDir === undefined ? resolveAccountsRoot() : resolve(options.nativeAccountsDir) })
+  const mcpVariables = options.nativeCredentialVault === undefined ? undefined : new McpVariableStore(options.nativeCredentialVault)
   const builtConnectors = options.connectorRegistry === undefined && connectorSetup !== undefined ? buildConnectorRegistry(await connectorSetup.read(), { resolve: (kind) => connectorSecret(kind, secretVault.vault, githubCommand) }) : undefined
   const connectorsToken = randomBytes(32).toString("hex")
   const connectorsEndpoint = builtConnectors !== undefined && builtConnectors.list().length > 0 && options.connectorTools?.mcpCommand !== undefined ? await createConnectorsEndpoint(options.connectorTools.mcpCommand) : undefined
@@ -385,6 +389,7 @@ async function serveControl(
     ...(imageService === undefined ? {} : { images: { service: imageService, ...(imagesEndpoint === undefined ? {} : { mcpConfig: imagesEndpoint.mcpConfig }) } }),
     ...(builtConnectors === undefined ? {} : { connectors: { registry: builtConnectors, ...(connectorsEndpoint === undefined ? {} : { mcpConfig: connectorsEndpoint.mcpConfig, mcpServer: connectorsEndpoint.server, endpointFile: connectorsEndpoint.file }) } }),
     ...(mcpOAuth === undefined ? {} : { mcpSignIns: mcpOAuth }),
+    ...(mcpVariables === undefined ? {} : { mcpVariables }),
   }, options.toolConnection))
   made.push(() => controller.close("control server failed"))
   live.bind(controller.session.snapshot.id)
@@ -548,6 +553,7 @@ async function serveControl(
     servers: {},
     logins: createToolLogins(),
     ...(mcpOAuth === undefined ? {} : { mcpOAuth }),
+    ...(mcpVariables === undefined ? {} : { mcpVariables }),
     ...(browserBridge === undefined ? {} : { browser: browserBridge }),
     ...(threadsBridge === undefined ? {} : { threads: threadsBridge }),
     ...(computerBridge === undefined ? {} : { computer: computerBridge }),
@@ -778,7 +784,7 @@ async function handleRequest(
     if (!authorized(request.headers.get("authorization"), token))
       return jsonResponse({ ok: false, error: "CONTROL_UNAUTHORIZED" }, 401)
     try {
-      return jsonResponse({ ok: true, result: await storeSecret(request, nativeRuntime, services.mcpOAuth) })
+      return jsonResponse({ ok: true, result: await storeSecret(request, nativeRuntime, services.mcpOAuth, services.mcpVariables) })
     } catch (error) {
       const publicValue = publicError(error)
       return jsonResponse({ ok: false, error: publicValue }, errorStatus(error), { "x-runrail-error-code": publicValue.code })
@@ -1271,6 +1277,14 @@ async function dispatch(
       if (typeof params.clientId !== "string" || !/^[\x21-\x7e]{1,512}$/.test(params.clientId)) throw new ControlRpcError("CONTROL_INVALID_INPUT", 400, "clientId is invalid")
       const callbackPort = parseOptionalBound(params.callbackPort, 1_024, 65_535, "callbackPort")
       return requireMcpOAuth(services).setClient(url, params.clientId, callbackPort)
+    }
+    case "auth.mcp.variable.status": {
+      const { server, names } = requireMcpVariableTarget(params)
+      return { server, set: await requireMcpVariables(services).status(server, names) }
+    }
+    case "auth.mcp.variable.clear": {
+      const { server, names } = requireMcpVariableTarget(params)
+      return { server, cleared: await requireMcpVariables(services).clear(server, names) }
     }
     case "auth.mcp.client.clear": {
       const url = requireMcpAddress(params.url)
@@ -2177,7 +2191,7 @@ async function connectorSetupRemove(services: ControlServices, runtime: NativeCo
   return { id, removed: true }
 }
 
-async function storeSecret(request: Request, runtime: NativeControlRuntime, mcpOAuth: McpOAuth | undefined): Promise<AccountRecord | ConnectionEntry | { readonly connector: ConnectorKind; readonly connected: true } | { readonly url: string; readonly client: McpClient }> {
+async function storeSecret(request: Request, runtime: NativeControlRuntime, mcpOAuth: McpOAuth | undefined, mcpVariables?: McpVariableStore): Promise<AccountRecord | ConnectionEntry | { readonly connector: ConnectorKind; readonly connected: true } | { readonly url: string; readonly client: McpClient } | { readonly server: string; readonly name: string; readonly stored: true }> {
   const broker = runtime.vaultBroker
   if (broker === undefined) throw new ControlRpcError("CONTROL_CAPABILITY_UNAVAILABLE", 409, "no credential vault is configured")
   let value: unknown
@@ -2188,11 +2202,16 @@ async function storeSecret(request: Request, runtime: NativeControlRuntime, mcpO
     throw new ControlRpcError("CONTROL_INVALID_JSON", 400, "secret request JSON cannot be parsed")
   }
   const keys = isRecord(value) ? Object.keys(value) : []
-  const owners = ["accountId", "connectionId", "connectorId", "mcpClientId"].filter((key) => keys.includes(key))
-  if (!isRecord(value) || keys.some((key) => key !== "secret" && !owners.includes(key)) || owners.length !== 1) throw new ControlRpcError("CONTROL_INVALID_INPUT", 400, "secret request must contain accountId, connectionId, connectorId or mcpClientId, and secret")
+  const owners = ["accountId", "connectionId", "connectorId", "mcpClientId", "mcpVariable"].filter((key) => keys.includes(key))
+  if (!isRecord(value) || keys.some((key) => key !== "secret" && !owners.includes(key)) || owners.length !== 1) throw new ControlRpcError("CONTROL_INVALID_INPUT", 400, "secret request must contain accountId, connectionId, connectorId, mcpClientId or mcpVariable, and secret")
   // Pasted keys commonly arrive with a trailing newline or surrounding spaces.
   const secret = typeof value.secret === "string" ? value.secret.trim() : ""
   if (secret.length === 0 || Buffer.byteLength(secret, "utf8") > MAX_CREDENTIAL_SECRET_BYTES || /[\0-\x1f\x7f]/.test(secret)) throw new ControlRpcError("CONTROL_INVALID_INPUT", 400, "secret is invalid")
+  if (value.mcpVariable !== undefined) {
+    if (mcpVariables === undefined) throw new ControlRpcError("CONTROL_CAPABILITY_UNAVAILABLE", 409, "no credential vault is configured")
+    if (!isMcpVariableId(value.mcpVariable)) throw new ControlRpcError("CONTROL_INVALID_INPUT", 400, "mcpVariable is invalid")
+    return mcpVariables.set(value.mcpVariable, secret)
+  }
   if (value.mcpClientId !== undefined) {
     if (mcpOAuth === undefined) throw new ControlRpcError("CONTROL_CAPABILITY_UNAVAILABLE", 409, "no credential vault is configured")
     if (typeof value.mcpClientId !== "string" || !/^mcp-oauth:[0-9a-f]{32}$/.test(value.mcpClientId)) throw new ControlRpcError("CONTROL_INVALID_INPUT", 400, "mcpClientId is invalid")
@@ -2243,6 +2262,19 @@ async function submitSignInInput(request: Request, runtime: NativeControlRuntime
 function requireSignIn(runtime: NativeControlRuntime): SignInManager {
   if (runtime.signIn === undefined) throw new ControlRpcError("CONTROL_CAPABILITY_UNAVAILABLE", 409, "no credential vault is configured")
   return runtime.signIn
+}
+
+function requireMcpVariables(services: ControlServices): McpVariableStore {
+  if (services.mcpVariables === undefined) throw new ControlRpcError("CONTROL_CAPABILITY_UNAVAILABLE", 409, "no credential vault is configured")
+  return services.mcpVariables
+}
+
+function requireMcpVariableTarget(params: Record<string, unknown>): { readonly server: string; readonly names: readonly string[] } {
+  rejectRawCredentialFields(params)
+  const { server, names } = params
+  if (typeof server !== "string" || !/^[a-z][a-z0-9_-]{0,31}$/.test(server)) throw new ControlRpcError("CONTROL_INVALID_INPUT", 400, "server is invalid")
+  if (!Array.isArray(names) || names.length > 32 || names.some((name) => typeof name !== "string" || !/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(name))) throw new ControlRpcError("CONTROL_INVALID_INPUT", 400, "names are invalid")
+  return { server, names: names as string[] }
 }
 
 function requireMcpOAuth(services: ControlServices): McpOAuth {

@@ -776,8 +776,11 @@ A built-in connector's key goes with `connectorId` (`linear`, `jira`, or
 true }`. The secret of an app named for an MCP server's sign-in goes with
 `mcpClientId`, the `id` that `auth.mcp.client.set` returned
 (`mcp-oauth:<32 hex>`), and the result is `{ url, client }`; an id with no app
-named is refused with `AUTH_INVALID` (400). Exactly one of `accountId`,
-`connectionId`, `connectorId`, or `mcpClientId` is sent.
+named is refused with `AUTH_INVALID` (400). A value for a variable an MCP
+server names (a token or API key) goes with `mcpVariable`, `mcp-var:<server>:<NAME>`,
+and the result is `{ server, name, stored: true }`; a server started later gets
+it in place of the same variable in the environment. Exactly one of `accountId`,
+`connectionId`, `connectorId`, `mcpClientId`, or `mcpVariable` is sent.
 
 | HTTP | Code | When |
 | --- | --- | --- |
@@ -1355,6 +1358,8 @@ authorization spec describes, with no account made for it:
 | `auth.mcp.signout` | `{ url }` | `{ url, removed }`; the tokens are deleted from the vault, and a named app stays |
 | `auth.mcp.client.set` | `{ url, clientId, callbackPort? }` | `{ id, url, client }`; names an app the person registered with the authorization server, used in place of registering one |
 | `auth.mcp.client.clear` | `{ url }` | `{ url, removed }`; forgets the app and its secret, and keeps the sign-in |
+| `auth.mcp.variable.status` | `{ server, names }` | `{ server, set }`; which of the named variables have a value kept for the server, never the values |
+| `auth.mcp.variable.clear` | `{ server, names }` | `{ server, cleared }`; deletes the values kept for the named variables |
 
 `url` is `https`, or `http` on this machine (`CONTROL_INVALID_INPUT`
 otherwise); a fragment is dropped and a bare host loses its trailing slash.

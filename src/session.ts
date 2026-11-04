@@ -57,6 +57,7 @@ import { createMcpContextResources, createMcpNativeTools, createMcpPromptCatalog
 import type { McpClient } from "./mcp/client.ts"
 import { connectConfiguredMcp, grantConfiguredMcp, NO_CONFIGURED_MCP, type ConfiguredMcp, type McpServerStatus } from "./mcp/configured.ts"
 import type { McpSignIns } from "./mcp/oauth.ts"
+import type { McpVariables } from "./mcp/variables.ts"
 import {
   ContextResourceSet,
   createContextAwareModelPort,
@@ -287,6 +288,7 @@ export interface RunrailSessionOptions {
   readonly connectors?: RunrailConnectorAccess
   /** The MCP servers the person signed in to; their tokens are read for each request. */
   readonly mcpSignIns?: McpSignIns
+  readonly mcpVariables?: McpVariables
 }
 
 export interface RunrailConnectorAccess {
@@ -326,6 +328,7 @@ export interface RunrailRuntime {
   /** The behavior file's MCP servers, whether or not this backend starts them. */
   readonly mcpServers?: readonly BehaviorMcpServer[]
   readonly mcpSignIns?: McpSignIns
+  readonly mcpVariables?: McpVariables
   readonly modelCatalog?: ModelCatalog
   readonly modelRouter?: RoutedModelPort
   readonly modelDescriptor?: ModelDescriptor
@@ -494,6 +497,7 @@ export class RunrailSession {
   private readonly piConnectors?: PiConnectorsExtension
   private readonly mcpServers: readonly BehaviorMcpServer[]
   private readonly mcpSignIns: McpSignIns | undefined
+  private readonly mcpVariables: McpVariables | undefined
   readonly usage?: BudgetLedger
   readonly metrics?: RunrailMetrics
   readonly plugins?: PluginHostSnapshot
@@ -547,6 +551,7 @@ export class RunrailSession {
       readonly piConnectors?: PiConnectorsExtension
       readonly mcpServers?: readonly BehaviorMcpServer[]
       readonly mcpSignIns?: McpSignIns
+      readonly mcpVariables?: McpVariables
       readonly modelCatalog?: ModelCatalog
       readonly modelRouter?: RoutedModelPort
       readonly setPromptParts?: (parts: readonly RunrailContentPart[]) => void
@@ -581,6 +586,7 @@ export class RunrailSession {
     this.piConnectors = controls.piConnectors
     this.mcpServers = controls.mcpServers ?? []
     this.mcpSignIns = controls.mcpSignIns
+    this.mcpVariables = controls.mcpVariables
     this.modelCatalog = controls.modelCatalog
     this.modelRouter = controls.modelRouter
     this.setPromptParts = controls.setPromptParts
@@ -794,7 +800,7 @@ export class RunrailSession {
   async checkMcpServer(name: string): Promise<McpServerStatus | undefined> {
     const server = this.mcpServers.find((candidate) => candidate.name === name)
     if (server === undefined) return undefined
-    const checked = await connectConfiguredMcp([{ ...server, enabled: true }], this.policy.root, undefined, undefined, process.env, this.mcpSignIns)
+    const checked = await connectConfiguredMcp([{ ...server, enabled: true }], this.policy.root, undefined, undefined, process.env, this.mcpSignIns, this.mcpVariables)
     await checked.close()
     return checked.status[0]
   }
@@ -1106,6 +1112,7 @@ export async function createRunrailSession(options: RunrailSessionOptions): Prom
     ...(runtime.piConnectors === undefined ? {} : { piConnectors: runtime.piConnectors }),
     ...(runtime.mcpServers === undefined ? {} : { mcpServers: runtime.mcpServers }),
     ...(runtime.mcpSignIns === undefined ? {} : { mcpSignIns: runtime.mcpSignIns }),
+    ...(runtime.mcpVariables === undefined ? {} : { mcpVariables: runtime.mcpVariables }),
     nifra: runtime.nifra,
     ...(runtime.piExtensions === undefined ? {} : { piExtensions: runtime.piExtensions }),
     ...(runtime.usage === undefined && options.budget?.maxDurationMs !== undefined ? { endsAt: startedAt + options.budget.maxDurationMs } : {}),
@@ -1262,7 +1269,7 @@ async function buildRunrailRuntime(options: RunrailSessionOptions, owned: (() =>
   const servers = nifraServer === undefined ? behavior?.mcpServers : [...(behavior?.mcpServers ?? []), nifraServer]
   // A server the role may not use is not started at all.
   const grantedServers = servers?.map((server) => (grantOf(grants, mcpGrantKey(server.name)) === "off" ? { ...server, enabled: false } : server))
-  const configuredMcp = options.backend === "native" && grantedServers !== undefined ? grantConfiguredMcp(await connectConfiguredMcp(grantedServers, policy.root, undefined, undefined, process.env, options.mcpSignIns), grants) : NO_CONFIGURED_MCP
+  const configuredMcp = options.backend === "native" && grantedServers !== undefined ? grantConfiguredMcp(await connectConfiguredMcp(grantedServers, policy.root, undefined, undefined, process.env, options.mcpSignIns, options.mcpVariables), grants) : NO_CONFIGURED_MCP
   owned.push(() => configuredMcp.close())
   const grantedConnectors = options.connectors === undefined ? [] : grantedConnectorTools(options.connectors.registry, grants)
   // Codex, Pi, and the ACP agents cannot ask before a connector runs, so they get only what runs without asking.
@@ -1397,6 +1404,7 @@ async function buildRunrailRuntime(options: RunrailSessionOptions, owned: (() =>
     ...(piConnectors === undefined ? {} : { piConnectors }),
     ...(behavior === undefined || behavior.mcpServers.length === 0 ? {} : { mcpServers: behavior.mcpServers }),
     ...(options.mcpSignIns === undefined ? {} : { mcpSignIns: options.mcpSignIns }),
+    ...(options.mcpVariables === undefined ? {} : { mcpVariables: options.mcpVariables }),
     ...(nativeModel?.catalog === undefined ? {} : { modelCatalog: nativeModel.catalog }),
     ...(nativeModel?.router === undefined ? {} : { modelRouter: nativeModel.router }),
     ...(nativeModel?.descriptor === undefined ? {} : { modelDescriptor: nativeModel.descriptor }),

@@ -4,6 +4,7 @@ import { grantOf, mcpGrantKey, type IntegrationGrants } from "../connectors/tool
 import { createMcpNativeTools } from "./bridge.ts"
 import { McpClient, type McpHttpClientOptions, type McpStdioClientOptions } from "./client.ts"
 import type { McpSignIns } from "./oauth.ts"
+import type { McpVariables } from "./variables.ts"
 
 /**
  * MCP servers named in the behavior file, started for Runrail's own loop. A server that does not
@@ -42,6 +43,7 @@ export async function connectConfiguredMcp(
   connectHttp: McpConnectHttp = (options) => McpClient.connectHttp(options),
   environment: Readonly<Record<string, string | undefined>> = process.env,
   signIns?: McpSignIns,
+  variables?: McpVariables,
 ): Promise<ConfiguredMcp> {
   if (servers.length === 0) return NO_CONFIGURED_MCP
   const clients: Pick<McpClient, "close">[] = []
@@ -50,7 +52,7 @@ export async function connectConfiguredMcp(
     let client: Awaited<ReturnType<McpConnect>> | undefined
     try {
       if (server.transport === "http") {
-        const token = server.bearerEnv === undefined ? undefined : environment[server.bearerEnv]
+        const token = server.bearerEnv === undefined ? undefined : ((await variables?.value(server.name, server.bearerEnv)) ?? environment[server.bearerEnv])
         if (server.bearerEnv !== undefined && (token === undefined || token.length === 0)) return { status: Object.freeze({ name: server.name, state: "failed", tools: 0, code: "MCP_TOKEN_MISSING" }), tools: [] }
         // A token named in the environment wins over a sign-in; the person set it on purpose.
         const signedIn = token === undefined && signIns !== undefined && (await signIns.stored(server.url))
@@ -65,7 +67,13 @@ export async function connectConfiguredMcp(
           ...(signedIn ? { authorization: (signal: AbortSignal) => signIns!.token(url, signal) } : {}),
         })
       } else {
-        client = await connect({ command: server.command, args: server.args, cwd, inherit: server.env, timeoutMs: CONNECT_TIMEOUT_MS, callTimeoutMs: CALL_TIMEOUT_MS })
+        // A value kept for this server goes to it directly; the other names are read from the environment.
+        const kept: Record<string, string> = {}
+        for (const name of server.env) {
+          const value = await variables?.value(server.name, name)
+          if (value !== undefined) kept[name] = value
+        }
+        client = await connect({ command: server.command, args: server.args, cwd, inherit: server.env.filter((name) => kept[name] === undefined), ...(Object.keys(kept).length === 0 ? {} : { env: kept }), timeoutMs: CONNECT_TIMEOUT_MS, callTimeoutMs: CALL_TIMEOUT_MS })
       }
       // The configured name, not the one the server reports, so two servers can never claim one name.
       const tools = await createMcpNativeTools(client as McpClient, { namespace: server.name, ...(server.readOnlyTools === undefined ? {} : { readOnlyTools: server.readOnlyTools }) })
