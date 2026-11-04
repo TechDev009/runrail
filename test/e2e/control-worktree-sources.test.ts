@@ -1,5 +1,5 @@
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test"
-import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { startRunrailControlRpcServer } from "../../src/control-server.ts"
 import { createCallerConnectorCredentialResolver, createConnectorRegistry, createGitHubConnector, type ConnectorRegistry } from "../../src/connectors/index.ts"
@@ -279,4 +279,67 @@ test("git.pr.list uses a registered GitHub connector before gh", async () => {
   expect(listed.status).toBe(200)
   expect(listed.body.result).toMatchObject({ source: "connector", pullRequests: [{ number: 3, head: "docs", author: "writer", updatedAt: Date.parse("2026-09-30T10:00:00Z") }] })
   expect(paths[0]).toBe("/repos/example-org/widgets/pulls?state=open&per_page=30")
+})
+
+test("git.issue.list and git.issue.view read through the person's own gh, bound the body, and drop malformed entries", async () => {
+  const repo = await createRepo()
+  git(repo, "remote", "add", "origin", "git@github.com:example-org/widgets.git")
+  const listing = await fakeGitHubCli({
+    stdout: JSON.stringify([
+      { number: 41, title: "Search is slow", author: { login: "octo-cat" }, labels: [{ name: "bug" }, { name: 7 }], updatedAt: "2026-10-01T08:00:00Z", url: "https://github.com/example-org/widgets/issues/41" },
+      { number: 0, title: "zero is not an issue number" },
+      { number: 42, title: "" },
+      "junk",
+    ]),
+  })
+  const { rpc, health } = await startControl(repo, { githubCli: listing.script })
+  expect(health.capabilityStatus["git.issue.list"]).toBe("available")
+  expect((await rpc("git.issue.list")).body.error.code).toBe("CONTROL_PR_NOT_CONNECTED")
+  expect((await rpc("codehost.connect", { host: "github.com", via: "gh" })).status).toBe(200)
+  const listed = await rpc("git.issue.list", { limit: 5 })
+  expect(listed.status).toBe(200)
+  expect(listed.body.result).toEqual({
+    owner: "example-org",
+    repo: "widgets",
+    remote: "origin",
+    source: "gh",
+    issues: [{ number: 41, url: "https://github.com/example-org/widgets/issues/41", title: "Search is slow", author: "octo-cat", labels: ["bug"], updatedAt: Date.parse("2026-10-01T08:00:00Z") }],
+  })
+  expect((await listing.argv()).slice(0, 9)).toEqual(["issue", "list", "--repo", "example-org/widgets", "--state", "open", "--limit", "5", "--json"])
+  for (const limit of [0, 101, "5"]) expect((await rpc("git.issue.list", { limit })).status).toBe(400)
+
+  const viewing = await fakeGitHubCli({ stdout: JSON.stringify({ number: 41, title: "Search is slow", labels: [], body: "b".repeat(20_000) }) })
+  const viewed = await startControl(repo, { githubCli: viewing.script })
+  expect((await viewed.rpc("codehost.connect", { host: "github.com", via: "gh" })).status).toBe(200)
+  const issue = await viewed.rpc("git.issue.view", { number: 41 })
+  expect(issue.status).toBe(200)
+  expect(issue.body.result.issue.body).toHaveLength(8_000)
+  expect((await viewed.rpc("git.issue.view", {})).status).toBe(400)
+})
+
+test("worktree.script.run runs a setup script in the worktree only for the hash the person approved", async () => {
+  const repo = await createRepo()
+  await mkdir(join(repo, ".runrail"))
+  await writeFile(join(repo, ".runrail", "worktree.json"), JSON.stringify({ setup: "echo ready > setup-ran.txt", run: "bun dev" }))
+  const { rpc, health } = await startControl(repo)
+  expect(health.capabilityStatus["worktree.scripts"]).toBe("available")
+  const read = await rpc("worktree.scripts")
+  expect(read.status).toBe(200)
+  expect(read.body.result.scripts).toEqual({ setup: "echo ready > setup-ran.txt", run: "bun dev" })
+  const { hash } = read.body.result
+  const created = await rpc("worktree.create", { id: "wt-scripts", branch: "runrail/scripts" })
+  expect(created.status).toBe(200)
+
+  const refused = await rpc("worktree.script.run", { id: "wt-scripts", kind: "setup", approvedHash: "0".repeat(64) })
+  expect(refused.status).toBe(428)
+  expect(refused.body.error.code).toBe("CONTROL_CONFIRMATION_REQUIRED")
+  await expect(readFile(join(created.body.result.cwd, "setup-ran.txt"), "utf8")).rejects.toThrow()
+
+  expect((await rpc("worktree.script.run", { id: "wt-scripts", kind: "run", approvedHash: hash })).status).toBe(400)
+  expect((await rpc("worktree.script.run", { id: "wt-scripts", kind: "archive", approvedHash: hash })).status).toBe(404)
+  expect((await rpc("worktree.script.run", { id: "nope", kind: "setup", approvedHash: hash })).status).toBe(404)
+  const ran = await rpc("worktree.script.run", { id: "wt-scripts", kind: "setup", approvedHash: hash })
+  expect(ran.status).toBe(200)
+  expect(ran.body.result).toMatchObject({ kind: "setup", ok: true, exitCode: 0 })
+  expect(await readFile(join(created.body.result.cwd, "setup-ran.txt"), "utf8")).toBe("ready\n")
 })

@@ -373,6 +373,30 @@ the program used for a connected host and no longer turns `gh` on by itself.
   remote passes its host), else `CONTROL_PR_NOT_CONNECTED` (501). A gh that is
   not signed in gives `CONTROL_PR_CREDENTIALS` (501), and other gh failures
   the GitHub codes above.
+- `git.issue.list { remote?, owner?, repo?, limit? }` (limit 1 to 100, default
+  30) lists open issues as `{ owner, repo, remote, source: "gh", issues:
+  [{ number, url?, title, author?, labels, updatedAt? }] }`, and
+  `git.issue.view { number, remote?, owner?, repo? }` answers `{ ..., issue }`
+  with a `body` cut to 8,000 characters. Both go through a connected `gh`
+  only (capability `git.issue.list`, `unavailable` without gh) and answer
+  with the same codes as `git.pr.list`.
+- `worktree.scripts` reads the project checkout's `.runrail/worktree.json`
+  (`{ setup?, run?, archive? }`, each a shell command up to 4,000 characters)
+  and answers `{ scripts, hash }`; a missing file is no scripts, a link or a
+  malformed file is `CONTROL_INVALID_INPUT`. It reads the project checkout,
+  never a worktree, so a branch cannot change what runs for it.
+  `worktree.script.run { id, kind: "setup" | "archive", approvedHash,
+  timeoutMs? }` runs that script in the worktree, and only when
+  `approvedHash` equals the current `hash`; otherwise it answers
+  `CONTROL_CONFIRMATION_REQUIRED` (428) and runs nothing. The engine keeps no
+  approvals: a client asks the person, stores the hash, and sends it again, so
+  any edit to the file asks again. The script runs under `/bin/sh -c` (or
+  `cmd.exe` on Windows) with the policy environment plus `RUNRAIL_ROOT_PATH`,
+  `RUNRAIL_WORKTREE_PATH`, `RUNRAIL_WORKTREE_ID`, and `RUNRAIL_BRANCH`, ends at
+  `timeoutMs` (default 10 minutes, at most 30), and answers `{ kind, ok,
+  exitCode, timedOut, truncated, output, durationMs }` with 64 KiB of output.
+  `run` is never run by the engine; a client shows it in a terminal. The
+  capability is `worktree.scripts`.
 
 ## Reviews inbox
 

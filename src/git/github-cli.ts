@@ -76,6 +76,62 @@ export async function listPullRequestsWithCli(options: GitHubRepositoryTarget & 
   return Object.freeze(parseArray(output).slice(0, options.limit).map(fromCli).filter((entry) => entry !== undefined))
 }
 
+export const GITHUB_CLI_MAX_ISSUES = 100
+const ISSUE_BODY_CHARS = 8_000
+
+export interface IssueEntry {
+  readonly number: number
+  readonly url?: string
+  readonly title: string
+  readonly author?: string
+  readonly labels: readonly string[]
+  /** Milliseconds since the epoch. */
+  readonly updatedAt?: number
+  /** Read by `issueWithCli` only; the list leaves it out. */
+  readonly body?: string
+}
+
+/** Open issues, newest first. Pull requests are not issues here: `gh issue list` never returns them. */
+export async function listIssuesWithCli(options: GitHubRepositoryTarget & { readonly limit: number }): Promise<readonly IssueEntry[]> {
+  const output = await runGh(options, ["issue", "list", "--repo", repository(options), "--state", "open", "--limit", String(options.limit), "--json", "number,title,author,labels,updatedAt,url"])
+  return Object.freeze(parseArray(output).slice(0, options.limit).map((value) => issueFromCli(value, false)).filter((entry) => entry !== undefined))
+}
+
+/** One open or closed issue with its body, cut to a bounded length. */
+export async function issueWithCli(options: GitHubRepositoryTarget & { readonly number: number }): Promise<IssueEntry | undefined> {
+  const output = await runGh(options, ["issue", "view", String(options.number), "--repo", repository(options), "--json", "number,title,author,labels,updatedAt,url,body"])
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(output)
+  } catch {
+    throw new GitHubCliError("failed")
+  }
+  return issueFromCli(parsed, true)
+}
+
+function issueFromCli(value: unknown, withBody: boolean): IssueEntry | undefined {
+  if (!isRecord(value) || typeof value.number !== "number" || !Number.isSafeInteger(value.number) || value.number < 1) return undefined
+  const title = text(value.title, 256)
+  if (title === undefined) return undefined
+  const url = httpsUrl(value.url)
+  const login = isRecord(value.author) && typeof value.author.login === "string" && LOGIN.test(value.author.login) ? value.author.login : undefined
+  const updatedAt = time(value.updatedAt)
+  const body = withBody ? text(value.body, ISSUE_BODY_CHARS) : undefined
+  const labels = (Array.isArray(value.labels) ? value.labels : [])
+    .slice(0, 20)
+    .map((label) => (isRecord(label) ? text(label.name, 50) : undefined))
+    .filter((name) => name !== undefined)
+  return Object.freeze({
+    number: value.number,
+    ...(url === undefined ? {} : { url }),
+    title,
+    ...(login === undefined ? {} : { author: login }),
+    labels: Object.freeze(labels),
+    ...(updatedAt === undefined ? {} : { updatedAt }),
+    ...(body === undefined ? {} : { body }),
+  })
+}
+
 /**
  * The pull requests whose head is `head`, newest first, with review, merge, and check state.
  * `gh pr list --head` cannot name the head's owner, so entries from another owner's fork of the

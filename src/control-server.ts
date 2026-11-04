@@ -46,6 +46,7 @@ import {
   validateRunrailTerminalBridge,
 } from "./control-terminal.ts"
 import { createNativeControlRuntime, nativeTaskController, type NativeControlRuntime } from "./control-native.ts"
+import { WorktreeScriptError, readWorktreeScripts, runWorktreeScript } from "./worktree/scripts.ts"
 import { dispatchControlGit, dispatchControlWorktree, isControlGitMethod, isControlWorktreeMethod } from "./control-git.ts"
 import { CheckError, CheckRuns, CHECK_DEFAULT_TIMEOUT_MS, CHECK_MAX_TIMEOUT_MS } from "./check/run.ts"
 import { savedSetupRunProjects, SetupRuns } from "./setups/runner.ts"
@@ -66,7 +67,7 @@ import { pullRequestRef, watchedPullRequests } from "./workflows/pull-requests.t
 import type { TurnCheckpoints } from "./checkpoints/turns.ts"
 import { CodeHostError, CodeHostStore, GitError, GitWorkspace, ThreadWorktrees, knownHostService, outsideWorkTree, parseBranchName, parseCodeHost, parseGitService, parseRemoteName, parseWorktreeId, type GitRemote } from "./git/index.ts"
 import { failedChecksWithCli, listTeamsWithCli, mergePullRequestWithCli, postReviewWithCli, pullRequestDiffWithCli, REVIEW_QUERY_MAX_CHARS, REVIEW_SEARCH_MAX, searchPullRequestsWithCli, viewPullRequestWithCli, type ReviewComment, type ReviewTeam } from "./git/github-reviews.ts"
-import { GITHUB_CLI_MAX_PULL_REQUESTS, GitHubCliError, createPullRequestWithCli, runGitHubCli, gitHubCliLogin, listPullRequestsWithCli, pullRequestFromRest, pullRequestsForBranchWithCli } from "./git/github-cli.ts"
+import { GITHUB_CLI_MAX_ISSUES, GITHUB_CLI_MAX_PULL_REQUESTS, GitHubCliError, createPullRequestWithCli, issueWithCli, listIssuesWithCli, runGitHubCli, gitHubCliLogin, listPullRequestsWithCli, pullRequestFromRest, pullRequestsForBranchWithCli } from "./git/github-cli.ts"
 import { AccountError, ConnectionSettingsError, hasToolConnectionKey, toolConnectionAccount, toolConnectionHome, type ConnectionEntry, connectionDestination, connectionPresetId, detectShellConnections, findImportableConnections, redactAccount, parseAccountRecord, resolveConnection, type AccountAuthMode, type AccountRecord, type ResolvedConnection, type ToolConnection } from "./accounts/index.ts"
 import { MAX_CREDENTIAL_SECRET_BYTES, type CredentialVault } from "./auth/vault.ts"
 import { CredentialStoreError } from "./auth/broker.ts"
@@ -596,6 +597,7 @@ async function serveControl(
       "git.branches": gitStatus,
       "git.fetch": gitStatus,
       "git.pr.list": gitStatus,
+      "git.issue.list": services.githubCli === undefined ? "unavailable" : gitStatus,
       // The inbox needs gh; whether the host is connected is answered per call.
       "git.pr.reviews": services.githubCli === undefined ? "unavailable" : "available",
       "git.pr.review.post": services.githubCli === undefined ? "unavailable" : "available",
@@ -606,6 +608,7 @@ async function serveControl(
       codehosts: "available",
       "codehost.remotes": "available",
       worktrees: gitStatus,
+      "worktree.scripts": gitStatus,
       checks: gitStatus,
       setups: gitStatus,
       evals: gitStatus,
@@ -1030,6 +1033,7 @@ async function dispatch(
     const folder = services.folders.pick(params.folder)
     return dispatchControlGit(folder === undefined ? services.git : services.folders.git(folder), method, params)
   }
+  if (method === "worktree.scripts" || method === "worktree.script.run") return worktreeScripts(services, controller.session.policy.root, method, params)
   if (isControlWorktreeMethod(method)) return dispatchControlWorktree(services.worktrees, method, params)
   if (CODE_HOST_METHODS.has(method)) return dispatchCodeHost(services, method, params, controller.session.policy.root)
   switch (method) {
@@ -1039,6 +1043,9 @@ async function dispatch(
       return pullRequestStatus(services, connectorRegistry, controller.session.policy.root, params)
     case "git.pr.list":
       return listPullRequests(services, connectorRegistry, controller.session.policy.root, params)
+    case "git.issue.list":
+    case "git.issue.view":
+      return readIssues(services, controller.session.policy.root, method, params)
     case "git.pr.search":
     case "git.pr.teams":
     case "git.pr.view":
@@ -3908,6 +3915,48 @@ async function pullRequestStatus(services: ControlServices, registry: ConnectorR
   const result = await invokeGitHub(route.registry, "listPullRequests", { owner: target.owner, repo: target.repo, head: `${target.headOwner}:${target.head}`, state, limit: 10 }, cwd, ["connector.read"])
   const pullRequests = Array.isArray(result) ? result.slice(0, 10).map(pullRequestFromRest).filter((entry) => entry !== undefined) : []
   return { ...base, source: "connector", pullRequests }
+}
+
+/**
+ * `worktree.scripts` reads the project's `.runrail/worktree.json` and answers the scripts with the
+ * hash a person approves. `worktree.script.run { id, kind, approvedHash }` runs a setup or archive
+ * script in that worktree, and only when the hash still matches: the engine keeps no approvals.
+ */
+async function worktreeScripts(services: ControlServices, root: string, method: "worktree.scripts" | "worktree.script.run", params: Record<string, unknown>): Promise<unknown> {
+  try {
+    if (method === "worktree.scripts") return await readWorktreeScripts(root)
+    const id = parseWorktreeId(params.id)
+    const worktree = (await services.worktrees.list()).find((entry) => entry.id === id)
+    if (worktree === undefined) throw new ControlRpcError("CONTROL_NOT_FOUND", 404, "worktree was not found")
+    const kind = params.kind
+    if (kind !== "setup" && kind !== "archive") throw new ControlRpcError("CONTROL_INVALID_INPUT", 400, "kind must be setup or archive")
+    const timeoutMs = parseOptionalBound(params.timeoutMs, 1_000, 1_800_000, "timeoutMs")
+    return await runWorktreeScript({ kind, root, worktree, approvedHash: params.approvedHash, ...(timeoutMs === undefined ? {} : { timeoutMs }) })
+  } catch (error) {
+    if (!(error instanceof WorktreeScriptError)) throw error
+    if (error.code === "SCRIPTS_NOT_APPROVED") throw new ControlRpcError("CONTROL_CONFIRMATION_REQUIRED", 428, error.message)
+    throw new ControlRpcError(error.code === "SCRIPTS_NOT_FOUND" ? "CONTROL_NOT_FOUND" : "CONTROL_INVALID_INPUT", error.code === "SCRIPTS_NOT_FOUND" ? 404 : 400, error.message)
+  }
+}
+
+/** Open issues, or one issue with its body, to start a worktree from. GitHub through the person's own `gh` only. */
+async function readIssues(services: ControlServices, cwd: string, method: "git.issue.list" | "git.issue.view", params: Record<string, unknown>): Promise<unknown> {
+  const target = await githubRepository(services.git, params)
+  refuseOtherService(target)
+  const host = target.host ?? "github.com"
+  if ((await services.codeHosts.connection(host)) === undefined) throw new ControlRpcError("CONTROL_PR_NOT_CONNECTED", 501, `GitHub is not connected for ${host}`)
+  if (services.githubCli === undefined) throw new ControlRpcError("CONTROL_PR_UNAVAILABLE", 501, "install the GitHub CLI (gh) to read issues")
+  const base = { owner: target.owner, repo: target.repo, remote: target.remote }
+  const cli = cliTarget(services.githubCli, cwd, target)
+  if (method === "git.issue.list") {
+    const limit = parseOptionalBound(params.limit, 1, GITHUB_CLI_MAX_ISSUES, "limit") ?? 30
+    return { ...base, source: "gh", issues: await fromCli("list issues", () => listIssuesWithCli({ ...cli, limit })) }
+  }
+  const number = parseOptionalBound(params.number, 1, 1_000_000_000, "number")
+  if (number === undefined) throw new ControlRpcError("CONTROL_INVALID_INPUT", 400, "number is required")
+  const issue = await fromCli("read the issue", () => issueWithCli({ ...cli, number }))
+  if (issue === undefined) throw new ControlRpcError("CONTROL_PR_FAILED", 502, "the GitHub CLI could not read the issue")
+  return { ...base, source: "gh", issue }
 }
 
 /** Lists open pull requests to start a worktree from. */
