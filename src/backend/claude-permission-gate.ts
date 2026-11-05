@@ -1,6 +1,6 @@
 import { lstatSync, readlinkSync, realpathSync } from "node:fs"
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path"
-import { isToolConfigPath } from "../workspace/policy.ts"
+import { isSensitiveWorkspacePath, isToolConfigPath } from "../workspace/policy.ts"
 
 /**
  * Claude Code runs some calls without asking: commands it judges read-only, and whatever the
@@ -12,7 +12,7 @@ import { isToolConfigPath } from "../workspace/policy.ts"
 
 /** A PreToolUse hook's answer, in the shape Claude Code reads. `{}` leaves the call to Claude Code. */
 export type ClaudeSdkHookOutput = {
-  readonly hookSpecificOutput?: { readonly hookEventName: "PreToolUse"; readonly permissionDecision: "ask"; readonly permissionDecisionReason: string }
+  readonly hookSpecificOutput?: { readonly hookEventName: "PreToolUse"; readonly permissionDecision: "ask" | "deny"; readonly permissionDecisionReason: string }
 }
 
 export type ClaudeSdkHookCallback = (input: unknown, toolUseId: string | undefined, options: { readonly signal: AbortSignal }) => Promise<ClaudeSdkHookOutput>
@@ -73,6 +73,28 @@ export function claudeAskGate(launchMode: string, allowedTools: readonly string[
     const base = typeof input.cwd === "string" ? input.cwd : cwd
     if (base !== undefined && claudeEditsControlPath(input.tool_name, input.tool_input, base)) return ask
     return claudeCallGated(input.tool_name, mode, allowedTools, askTools) ? ask : {}
+  }
+}
+
+/** What a read-only turn may call: reading, searching, and Claude Code's own bookkeeping. MCP servers, commands, edits and the network are not here. */
+const READ_ONLY_TOOLS: ReadonlySet<string> = new Set([...UNGATED_TOOLS].filter((name) => !name.endsWith("McpResourcesTool") && !name.startsWith("ReadMcpResource")))
+const READ_ONLY_REASON = "This turn is read only: it may read the project and nothing else"
+
+/**
+ * The PreToolUse hook of a read-only turn. It denies in every permission mode and over every allow
+ * rule, the person's own settings included, so a pull request's text cannot talk the model into a
+ * command, an edit or a fetch. A read of a credential file is refused too.
+ */
+export function claudeReadOnlyGate(): ClaudeSdkHookCallback {
+  const deny: ClaudeSdkHookOutput = Object.freeze({ hookSpecificOutput: Object.freeze({ hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: READ_ONLY_REASON }) })
+  return async (input) => {
+    if (!isRecord(input) || typeof input.tool_name !== "string" || !READ_ONLY_TOOLS.has(input.tool_name)) return deny
+    if (!isRecord(input.tool_input)) return deny
+    for (const key of ["file_path", "notebook_path", "path"]) {
+      const target = input.tool_input[key]
+      if (target !== undefined && (typeof target !== "string" || isSensitiveWorkspacePath(target) || isSensitiveWorkspacePath(`${target}/x`))) return deny
+    }
+    return {}
   }
 }
 

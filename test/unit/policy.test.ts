@@ -36,7 +36,7 @@ describe("workspace policy", () => {
 
 test("credential files beyond .env and keys are never read or diffed", async () => {
   const { isSensitiveWorkspacePath } = await import("../../src/workspace/policy.ts")
-  for (const path of [".npmrc", "pkg/.npmrc", ".netrc", ".git-credentials", ".aws/credentials", "ops/.aws/config", ".ssh/id_ed25519", "id_rsa", "cert.p12", ".config/gcloud/application_default_credentials.json", ".env.local"]) expect([path, isSensitiveWorkspacePath(path)]).toEqual([path, true])
+  for (const path of [".npmrc", "pkg/.npmrc", ".netrc", ".git-credentials", ".aws/credentials", "ops/.aws/config", ".ssh/id_ed25519", "id_rsa", "cert.p12", ".config/gcloud/application_default_credentials.json", ".config/gh/hosts.yml", ".env.local"]) expect([path, isSensitiveWorkspacePath(path)]).toEqual([path, true])
   for (const path of ["src/index.ts", "README.md", "aws/handler.ts", "config/app.json", "docs/env.md"]) expect([path, isSensitiveWorkspacePath(path)]).toEqual([path, false])
 })
 

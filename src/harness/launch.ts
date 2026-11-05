@@ -28,6 +28,12 @@ export interface HarnessLaunchOptions {
   readonly resume?: string
   /** The project's related folders, absolute: Claude Code's `--add-dir`, Codex's writable roots. */
   readonly addDirs?: readonly string[]
+  /**
+   * The turn may read the project and nothing else: no edits, commands, network or connectors, whatever
+   * an allow rule or the tool's own settings say. It runs in plan mode; Claude Code also refuses every
+   * call outside its read tools.
+   */
+  readonly readOnly?: boolean
 }
 
 export type HarnessLaunchErrorCode = "HARNESS_LAUNCH_INVALID"
@@ -72,7 +78,7 @@ const MAX_ALLOWED_TOOLS = 16
 // A bare tool or server name; a pattern with arguments would widen what runs unasked.
 const ALLOWED_TOOL = /^[A-Za-z][A-Za-z0-9_-]{0,127}$/
 const MAX_ASK_TOOLS = 64
-const KEYS: ReadonlySet<string> = new Set(["model", "effort", "fastMode", "permissionMode", "appendSystemPrompt", "mcpConfig", "allowedTools", "askTools", "resume", "addDirs"])
+const KEYS: ReadonlySet<string> = new Set(["model", "effort", "fastMode", "permissionMode", "appendSystemPrompt", "mcpConfig", "allowedTools", "askTools", "resume", "addDirs", "readOnly"])
 const MAX_ADD_DIRS = 8
 
 /** A vendor session id that is safe to hand back to the CLI as an argument. */
@@ -94,7 +100,7 @@ export function parseHarnessLaunchOptions(value: unknown): HarnessLaunchOptions 
   if (value === null || typeof value !== "object" || Array.isArray(value)) throw new HarnessLaunchError("options are invalid")
   const record = value as Record<string, unknown>
   if (Object.keys(record).some((key) => !KEYS.has(key))) throw new HarnessLaunchError("options hold an unknown field")
-  const { model, effort, fastMode, permissionMode, appendSystemPrompt, mcpConfig, allowedTools, askTools, resume, addDirs } = record
+  const { model, effort, fastMode, permissionMode, appendSystemPrompt, mcpConfig, allowedTools, askTools, resume, addDirs, readOnly } = record
   if (model !== undefined && !isHarnessModelId(model)) throw new HarnessLaunchError("model is invalid")
   if (effort !== undefined && !HARNESS_EFFORTS.includes(effort as HarnessEffort)) throw new HarnessLaunchError("effort is invalid")
   if (fastMode !== undefined && typeof fastMode !== "boolean") throw new HarnessLaunchError("fast mode is invalid")
@@ -104,13 +110,14 @@ export function parseHarnessLaunchOptions(value: unknown): HarnessLaunchOptions 
   if (allowedTools !== undefined && (!Array.isArray(allowedTools) || allowedTools.length > MAX_ALLOWED_TOOLS || allowedTools.some((entry) => typeof entry !== "string" || !ALLOWED_TOOL.test(entry)))) throw new HarnessLaunchError("allowed tools are invalid")
   if (askTools !== undefined && (!Array.isArray(askTools) || askTools.length > MAX_ASK_TOOLS || askTools.some((entry) => typeof entry !== "string" || !ALLOWED_TOOL.test(entry)))) throw new HarnessLaunchError("ask tools are invalid")
   if (resume !== undefined && !isVendorSessionId(resume)) throw new HarnessLaunchError("resume id is invalid")
+  if (readOnly !== undefined && typeof readOnly !== "boolean") throw new HarnessLaunchError("read only is invalid")
   // Absolute, so none is read as a flag or as a path in the tool's own folder.
   if (addDirs !== undefined && (!Array.isArray(addDirs) || addDirs.length > MAX_ADD_DIRS || addDirs.some((entry) => typeof entry !== "string" || !entry.startsWith("/") || entry.length > 4_096 || /[\0\r\n]/.test(entry)))) throw new HarnessLaunchError("added folders are invalid")
   return Object.freeze({
     ...(model === undefined ? {} : { model: model as string }),
     ...(effort === undefined ? {} : { effort: effort as HarnessEffort }),
     ...(fastMode === undefined ? {} : { fastMode }),
-    ...(permissionMode === undefined ? {} : { permissionMode: permissionMode as HarnessPermissionMode }),
+    ...(readOnly === true ? { readOnly: true, permissionMode: "plan" as const } : permissionMode === undefined ? {} : { permissionMode: permissionMode as HarnessPermissionMode }),
     ...(appendSystemPrompt === undefined ? {} : { appendSystemPrompt: appendSystemPrompt as string }),
     ...(mcpConfig === undefined || mcpConfig.length === 0 ? {} : { mcpConfig: Object.freeze([...(mcpConfig as string[])]) }),
     ...(allowedTools === undefined || allowedTools.length === 0 ? {} : { allowedTools: Object.freeze([...new Set(allowedTools as string[])]) }),
@@ -137,7 +144,7 @@ export function deriveHarnessLaunch(
   if (base.model === undefined && selection?.id !== undefined && !isHarnessModelId(selection.id)) throw new HarnessLaunchError("model is invalid")
   const model = base.model ?? selection?.id
   const effort = base.effort ?? effortFromThinking(selection?.thinking ?? behavior?.effort)
-  const permissionMode = base.permissionMode ?? (behavior === undefined ? undefined : behaviorPermissionMode(behavior))
+  const permissionMode = base.readOnly === true ? "plan" : base.permissionMode ?? (behavior === undefined ? undefined : behaviorPermissionMode(behavior))
   const instructions = behavior?.instructionsText
   const appendSystemPrompt = base.appendSystemPrompt ?? (instructions === undefined || instructions.length === 0 || instructions.includes("\0") ? undefined : instructions.slice(0, MAX_APPEND_SYSTEM_PROMPT))
   return Object.freeze({
@@ -175,6 +182,14 @@ function behaviorPermissionMode(behavior: LaunchBehavior): HarnessPermissionMode
  */
 export const CLAUDE_SEARCH_TOOL_RULES: readonly string[] = Object.freeze(["Grep(./**)", "Glob(./**)"])
 
+/** A read-only launch is plan mode, whatever mode it also names. */
+export function launchMode(options: HarnessLaunchOptions): HarnessPermissionMode | undefined {
+  return options.readOnly === true ? "plan" : options.permissionMode
+}
+
+/** What a read-only Claude Code turn cannot call: edits, commands, the network. MCP servers are refused by the SDK route's hook. */
+export const CLAUDE_READ_ONLY_REFUSED_TOOLS: readonly string[] = Object.freeze(["Bash", "PowerShell", "Edit", "MultiEdit", "Write", "NotebookEdit", "WebFetch", "WebSearch"])
+
 const CLAUDE_PERMISSION_MODE: Readonly<Record<HarnessPermissionMode, string>> = Object.freeze({
   plan: "plan",
   // Named so the user's own Claude Code default cannot be wider than what Runrail shows.
@@ -190,15 +205,19 @@ const CLAUDE_PERMISSION_MODE: Readonly<Record<HarnessPermissionMode, string>> = 
  */
 export function claudeCodeLaunchArguments(options: HarnessLaunchOptions, vendorSessionId?: string, fork = false, at?: string): readonly string[] {
   const args: string[] = []
-  if (options.mcpConfig !== undefined && options.mcpConfig.length > 0) args.push("--mcp-config", ...options.mcpConfig)
+  const readOnly = options.readOnly === true
+  // A read-only turn loads no MCP server and allows nothing beyond the search rules.
+  if (!readOnly && options.mcpConfig !== undefined && options.mcpConfig.length > 0) args.push("--mcp-config", ...options.mcpConfig)
   for (const dir of options.addDirs ?? []) args.push("--add-dir", dir)
-  args.push("--allowedTools", ...(options.allowedTools ?? []), ...CLAUDE_SEARCH_TOOL_RULES)
+  args.push("--allowedTools", ...(readOnly ? [] : options.allowedTools ?? []), ...CLAUDE_SEARCH_TOOL_RULES)
   // A print run has no one to ask, so a tool that must ask is refused up front rather than at its call.
-  if (options.askTools !== undefined && options.askTools.length > 0) args.push("--disallowedTools", ...options.askTools)
+  const refused = [...(options.askTools ?? []), ...(readOnly ? CLAUDE_READ_ONLY_REFUSED_TOOLS : [])]
+  if (refused.length > 0) args.push("--disallowedTools", ...new Set(refused))
   if (options.model !== undefined) args.push("--model", options.model)
   // Claude Code's levels run from low to max.
   if (options.effort !== undefined) args.push("--effort", options.effort === "minimal" ? "low" : options.effort === "ultra" ? "max" : options.effort)
-  if (options.permissionMode !== undefined) args.push("--permission-mode", CLAUDE_PERMISSION_MODE[options.permissionMode])
+  const mode = launchMode(options)
+  if (mode !== undefined) args.push("--permission-mode", CLAUDE_PERMISSION_MODE[mode])
   if (options.fastMode !== undefined) args.push("--settings", JSON.stringify({ fastMode: options.fastMode }))
   // The `=` form keeps text that starts with a hyphen from being read as a flag.
   if (options.appendSystemPrompt !== undefined) args.push(`--append-system-prompt=${options.appendSystemPrompt}`)
@@ -251,7 +270,8 @@ export interface CodexThreadParameters {
 
 /** Fields shared by app-server `thread/start` and `thread/resume`. */
 export function codexThreadParameters(options: HarnessLaunchOptions): CodexThreadParameters {
-  const policy = options.permissionMode === undefined ? undefined : CODEX_THREAD_POLICY[options.permissionMode]
+  const mode = launchMode(options)
+  const policy = mode === undefined ? undefined : CODEX_THREAD_POLICY[mode]
   return Object.freeze({
     ...(options.model === undefined ? {} : { model: options.model }),
     ...(policy === undefined ? {} : { approvalPolicy: policy.approvalPolicy, approvalsReviewer: policy.approvalsReviewer, sandbox: policy.sandbox }),
@@ -278,7 +298,8 @@ export function codexExecLaunchArguments(options: HarnessLaunchOptions, vendorSe
   if (options.model !== undefined) settings.push("-m", options.model)
   if (options.effort !== undefined) settings.push("-c", `model_reasoning_effort=${codexEffort(options.effort)}`)
   if (options.fastMode !== undefined) settings.push("-c", `service_tier="${options.fastMode ? "fast" : "default"}"`)
-  if (options.permissionMode !== undefined) settings.push("-c", `sandbox_mode=${CODEX_EXEC_SANDBOX[options.permissionMode]}`)
+  const mode = launchMode(options)
+  if (mode !== undefined) settings.push("-c", `sandbox_mode=${CODEX_EXEC_SANDBOX[mode]}`)
   // A JSON string is a TOML basic string, so the text is never parsed as another TOML type.
   if (options.appendSystemPrompt !== undefined) settings.push("-c", `developer_instructions=${JSON.stringify(options.appendSystemPrompt)}`)
   // A JSON array of strings is a TOML array; `exec resume` takes no `--add-dir`, so it travels as config too.

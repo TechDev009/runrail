@@ -122,6 +122,18 @@ describe("harness launch options", () => {
     expect(modes).toEqual(["plan", "manual", "acceptEdits", "auto", "bypassPermissions"])
   })
 
+  test("a read-only launch is plan mode whatever else it says, and Claude Code is told what it cannot call", () => {
+    expect(parseHarnessLaunchOptions({ readOnly: true, permissionMode: "bypass" })).toEqual({ readOnly: true, permissionMode: "plan" })
+    expect(() => parseHarnessLaunchOptions({ readOnly: "yes" })).toThrow(HarnessLaunchError)
+    expect(deriveHarnessLaunch({ readOnly: true }, undefined, behavior({ mode: "auto", permissionDefault: "allow" })).permissionMode).toBe("plan")
+    const args = claudeCodeLaunchArguments({ readOnly: true, mcpConfig: ["a.json"], allowedTools: ["Bash"], askTools: ["mcp__x__y"] })
+    expect(args).not.toContain("--mcp-config")
+    expect(args.slice(args.indexOf("--allowedTools"), args.indexOf("--disallowedTools"))).toEqual(["--allowedTools", "Grep(./**)", "Glob(./**)"])
+    expect(args.slice(args.indexOf("--disallowedTools") + 1, args.indexOf("--disallowedTools") + 10)).toEqual(expect.arrayContaining(["mcp__x__y", "Bash", "Edit", "Write", "WebFetch", "WebSearch"]))
+    expect(codexExecLaunchArguments({ readOnly: true })).toContain("sandbox_mode=read-only")
+    expect(codexThreadParameters({ readOnly: true }).sandbox).toBe("read-only")
+  })
+
   test("builds Codex exec arguments and app-server thread parameters", () => {
     expect(codexExecLaunchArguments({})).toEqual(["exec", "--json", "-"])
     expect(codexExecLaunchArguments({ fastMode: true })).toEqual(["exec", "--json", "-c", 'service_tier="fast"', "-"])

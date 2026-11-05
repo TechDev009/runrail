@@ -11,7 +11,11 @@ All notable changes to Runrail will be documented here.
   request is listed with its reason in the workflow's stored watch.
 - A workflow's agent step can be marked `readOnly`: its turn then always runs
   in the tool's plan mode, whatever access the step names, so text from outside
-  such as a pull request cannot make it edit files or run commands.
+  such as a pull request cannot make it edit files or run commands. Beyond plan
+  mode, Claude Code refuses every call outside its read tools (commands, edits,
+  fetches, MCP servers), over the person's own allow rules, and never reads a
+  credential file; Runrail's own loop drops its connectors and servers. Codex
+  keeps its read-only sandbox, which has no network.
 
 ## [0.4.1] - 2026-11-05
 

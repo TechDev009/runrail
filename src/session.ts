@@ -72,6 +72,7 @@ import { FOLLOW_UP_UNSUPPORTED, QUESTION_NEEDS_ANSWERS, type ApprovalAnswers, ty
 import {
   applyBehaviorToolPolicy,
   createBehaviorApprovalPort,
+  DEFAULT_BEHAVIOR_CONFIG,
   filterToolsForMode,
   loadBehaviorForSession,
   resolveBehaviorConfigPath,
@@ -241,6 +242,11 @@ export interface RunrailSessionOptions {
    * selection and the behavior file, so one set of settings governs a thread on any route.
    */
   readonly harnessLaunch?: HarnessLaunchOptions
+  /**
+   * The thread may read the project and nothing else, on any route: Runrail's own loop gets its plan
+   * catalog with no connectors or servers; a coding tool gets read-only launch settings.
+   */
+  readonly readOnly?: boolean
   /**
    * Caller-owned transient sink for reasoning text, plan updates, and subagent lineage.
    * Frames carry bounded live content for local rendering and are never persisted.
@@ -1170,7 +1176,7 @@ async function buildRunrailRuntime(options: RunrailSessionOptions, owned: (() =>
   assertBound(verificationTimeoutMs, 1, 120_000, "verificationTimeoutMs")
   const policy = await createWorkspacePolicy(options.cwd, options.folders ?? [])
   if (policy.folders.length > 0 && options.backend !== "native" && options.backend !== "claude-code" && options.backend !== "codex") throw new Error("FOLDERS_UNSUPPORTED_BACKEND")
-  const behavior = await loadBehaviorForSession(
+  const loadedBehavior = await loadBehaviorForSession(
     resolveBehaviorConfigPath(options.behaviorConfigPath, options.sessionBehaviorFile === false ? undefined : options.sessionDir),
     {
       cwd: policy.root,
@@ -1178,6 +1184,7 @@ async function buildRunrailRuntime(options: RunrailSessionOptions, owned: (() =>
       onWarning: (message) => console.error(`[runrail] ${message}`),
     },
   )
+  const behavior = options.readOnly === true ? readOnlyBehavior(loadedBehavior) : loadedBehavior
   const behaviorApproval = behavior === undefined ? undefined : createBehaviorApprovalPort(behavior, { pending: options.pendingApprovals === true })
   const integrationOption = options.integrations
   const pluginHost = options.pluginHost ?? integrationOption?.pluginHost
@@ -1329,7 +1336,9 @@ async function buildRunrailRuntime(options: RunrailSessionOptions, owned: (() =>
   const launchApplies = vendorRoute && options.harnessPersistent !== true && (options.harnessCommand === undefined || options.harnessProtocol === "app-server" || options.harnessProtocol === "sdk" || acpRoute)
   if (options.harnessLaunch !== undefined && !launchApplies) throw new Error("HARNESS_LAUNCH_REQUIRES_VENDOR_COMMAND")
   if (policy.folders.length > 0 && vendorRoute && !launchApplies) throw new Error("FOLDERS_REQUIRE_VENDOR_COMMAND")
-  const launched = launchApplies ? deriveHarnessLaunch(options.harnessLaunch, options.modelSelection, behavior) : undefined
+  // A command the caller shaped by hand takes no read-only setting, so it cannot be held to one.
+  if (options.readOnly === true && vendorRoute && !launchApplies) throw new Error("READ_ONLY_REQUIRES_VENDOR_LAUNCH")
+  const launched = launchApplies ? deriveHarnessLaunch(options.readOnly === true ? { ...options.harnessLaunch, readOnly: true } : options.harnessLaunch, options.modelSelection, behavior) : undefined
   const derivedLaunch = launched === undefined || policy.folders.length === 0 ? launched : Object.freeze({ ...launched, addDirs: policy.folders })
   const browserLaunch = derivedLaunch !== undefined && options.backend === "claude-code" && options.browser?.mcpConfig !== undefined ? withToolsMcp(derivedLaunch, options.browser.mcpConfig, BROWSER_MCP_HINT, BROWSER_MCP_ALLOWED_TOOLS) : derivedLaunch
   const threadsLaunch = browserLaunch !== undefined && options.backend === "claude-code" && options.threads?.mcpConfig !== undefined ? withToolsMcp(browserLaunch, options.threads.mcpConfig, THREADS_MCP_HINT, THREADS_MCP_ALLOWED_TOOLS) : browserLaunch
@@ -1837,6 +1846,12 @@ function withoutSkillPaths(context: ContextResourceOptions | undefined): Context
 }
 
 /** The home whose user-wide skill folders are read, or undefined when they are not. */
+/** Plan mode with none of the file's servers or connector grants: what a read-only thread may reach is the project itself. */
+function readOnlyBehavior(loaded: BehaviorConfig | undefined): BehaviorConfig {
+  const { integrations: _grants, ...rest } = loaded ?? DEFAULT_BEHAVIOR_CONFIG
+  return Object.freeze({ ...rest, mode: "plan", mcpServers: Object.freeze([]) })
+}
+
 function userSkillHome(value: RunrailSessionOptions["userSkills"], behavior: BehaviorConfig | undefined): string | undefined {
   if (value === undefined) return behavior?.userSkillRoots === true ? homedir() : undefined
   if (typeof value === "boolean") return value ? homedir() : undefined

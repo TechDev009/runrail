@@ -336,7 +336,7 @@ const SENSITIVE_NAMES: readonly string[] = [".env", ".npmrc", ".pypirc", ".netrc
 const SENSITIVE_NAME_PREFIXES: readonly string[] = [".env."]
 const SENSITIVE_EXTENSIONS: readonly string[] = ["pem", "key", "p12", "pfx", "keystore", "jks"]
 /** Folders whose files are all credentials, such as `~/.aws` copied into a project. */
-const SENSITIVE_FOLDERS: readonly string[] = [".aws", ".ssh", ".gnupg", ".docker", ".kube", ".azure", ".config/gcloud"]
+const SENSITIVE_FOLDERS: readonly string[] = [".aws", ".ssh", ".gnupg", ".docker", ".kube", ".azure", ".config/gcloud", ".config/gh"]
 const SENSITIVE_NAME_SET: ReadonlySet<string> = new Set(SENSITIVE_NAMES)
 const SENSITIVE_FOLDER_SET: ReadonlySet<string> = new Set(SENSITIVE_FOLDERS)
 /** `.env.example` and its kin hold placeholders and are meant to be read and edited. */

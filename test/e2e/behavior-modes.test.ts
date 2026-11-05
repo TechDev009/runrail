@@ -195,6 +195,33 @@ describe("behavior enforcement", () => {
     }
   })
 
+  test("a read-only thread cannot write even where its behavior file allows everything", async () => {
+    const fx = await fixture()
+    try {
+      await writeConfig(fx.configPath, { version: 1, mode: "auto" })
+      const controller = await createRunrailSessionController({
+        cwd: fx.cwd,
+        backend: "native",
+        loadExtensions: false,
+        model: new ScriptedModel(),
+        behaviorConfigPath: fx.configPath,
+        readOnly: true,
+      })
+      try {
+        const seen: string[] = []
+        const unsubscribe = controller.subscribe((event) => seen.push(event.type))
+        await controller.enqueue("do work")
+        unsubscribe()
+        expect(seen).not.toContain("approval.required")
+        expect(await fileExists(join(fx.cwd, "index.ts"))).toBe(false)
+      } finally {
+        await controller.close("test complete")
+      }
+    } finally {
+      await cleanup(fx)
+    }
+  })
+
   test("rewritten config applies after session reload", async () => {
     const fx = await fixture()
     try {

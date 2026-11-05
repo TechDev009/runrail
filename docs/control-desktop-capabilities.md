@@ -665,7 +665,7 @@ setup run whose turns the desktop runs as threads.
   `pr-opened`; `webhook` (a call to the workflow's own link,
   which the desktop serves on the person's tailnet; it counts as armed but is
   never due, since the desktop starts each run).
-- Steps: `agent { prompt, runsOn, readOnly? }` (one turn on a route, as a setup role; with `readOnly` the turn always runs in the tool's plan mode, whatever `runsOn.access` says);
+- Steps: `agent { prompt, runsOn, readOnly? }` (one turn on a route, as a setup role; with `readOnly` the turn always runs in the tool's plan mode, whatever `runsOn.access` says, and on Claude Code it can call only read tools: no commands, edits, fetches or MCP servers, even ones the person's own settings allow);
   `setup { setupId, task }`; `check { command, repeat, timeoutMinutes, retry?: {
   step, times } }` (a failing check sends its log to that earlier agent or setup
   step, then runs again); `decision { question, stopWhen }` after an agent step,
