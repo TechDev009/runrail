@@ -4,6 +4,12 @@ All notable changes to Runrail will be documented here.
 
 ## [Unreleased]
 
+- A pull request trigger starts one run per head commit: a push to a watched
+  pull request runs once more, the same commit never runs twice. It leaves
+  drafts alone until they are ready, skips pull requests over 4,000 changed
+  lines, and starts at most six runs an hour per workflow. Each skipped pull
+  request is listed with its reason in the workflow's stored watch.
+
 ## [0.4.1] - 2026-11-05
 
 - Version bump to match Runrail Desktop 0.4.1. No engine changes.

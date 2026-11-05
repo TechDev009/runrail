@@ -48,12 +48,12 @@ test("PR polling asks gh for bounded open PR data and only adds the review-reque
     { number: 12, title: "Review this", url: "https://github.com/o/r/pull/12" },
   ])
   expect((await readFile(argsFile, "utf8")).trim().split("\n")).toEqual([
-    "pr", "list", "--state", "open", "--json", "number,title,url", "--limit", "20",
+    "pr", "list", "--state", "open", "--json", "number,title,url,headRefOid,isDraft,additions,deletions", "--limit", "20",
   ])
 
   await watchedPullRequests(command, root, "pr-review-requested")
   expect((await readFile(argsFile, "utf8")).trim().split("\n")).toEqual([
-    "pr", "list", "--state", "open", "--json", "number,title,url", "--limit", "20", "--search", "user-review-requested:@me",
+    "pr", "list", "--state", "open", "--json", "number,title,url,headRefOid,isDraft,additions,deletions", "--limit", "20", "--search", "user-review-requested:@me",
   ])
 })
 

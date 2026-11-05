@@ -34,15 +34,39 @@ export interface StoredWorkflow extends Workflow {
   readonly enabledAt?: number
   /** When a schedule last started it. */
   readonly firedAt?: number
-  /** Pull requests a PR trigger has seen, so each starts one run. */
-  readonly watch?: { readonly polledAt: number; readonly seen: readonly number[] }
+  /**
+   * Pull requests a PR trigger has seen, so each starts one run: `heads` holds the commit each was
+   * last started for (a push starts one more), `fired` when runs started in the last hour, and
+   * `skipped` the pull requests it left alone and why, newest first.
+   */
+  readonly watch?: WorkflowWatch
   readonly runs: readonly WorkflowRunRecord[]
+}
+
+export interface WorkflowWatch {
+  readonly polledAt: number
+  readonly seen: readonly number[]
+  readonly heads?: Readonly<Record<string, string>>
+  readonly fired?: readonly number[]
+  readonly skipped?: readonly SkippedPullRequest[]
+}
+
+export interface SkippedPullRequest {
+  readonly number: number
+  readonly head?: string
+  readonly reason: "draft" | "too-large" | "rate-limited"
+  readonly at: number
 }
 
 export interface PullRequestRef {
   readonly number: number
   readonly title?: string
   readonly url?: string
+  /** The commit at the tip of the branch (full hash). */
+  readonly head?: string
+  readonly draft?: boolean
+  /** Lines added and removed. */
+  readonly changed?: number
 }
 
 export interface DueRun {
@@ -63,6 +87,12 @@ export const MAX_WORKFLOWS = 256
 const MAX_RUNS_KEPT = 20
 const MAX_SEEN = 200
 const MAX_PR_RUNS_PER_POLL = 3
+/** Runs one PR trigger starts in an hour, so a busy branch cannot run up the agent's bill. */
+export const MAX_PR_RUNS_PER_HOUR = 6
+/** A pull request with more changed lines than this is left alone and says so. */
+export const MAX_PR_CHANGED_LINES = 4_000
+const MAX_SKIPPED = 10
+const HOUR_MS = 3_600_000
 /** A PR trigger asks GitHub at most this often. */
 export const PR_POLL_MS = 5 * 60_000
 
@@ -233,15 +263,60 @@ function settle(all: readonly StoredWorkflow[], now: number, polls: ReadonlyMap<
     }
     if (!polls.has(item.id)) return item
     const open = polls.get(item.id)
-    if (open === undefined) return { ...item, watch: { polledAt: now, seen: item.watch?.seen ?? [] } }
+    if (open === undefined) return { ...item, watch: { ...item.watch, polledAt: now, seen: item.watch?.seen ?? [] } }
     const seen = new Set(item.watch?.seen ?? [])
-    if (item.watch !== undefined) {
-      for (const pr of open.filter((entry) => !seen.has(entry.number)).slice(0, MAX_PR_RUNS_PER_POLL)) {
-        due.push({ workflowId: item.id, name: item.name, root: item.root, trigger: item.trigger.kind, pr })
+    const heads: Record<string, string> = { ...item.watch?.heads }
+    let fired = (item.watch?.fired ?? []).filter((at) => now - at < HOUR_MS)
+    let skipped = [...(item.watch?.skipped ?? [])]
+    const skip = (pr: PullRequestRef, reason: SkippedPullRequest["reason"]): void => {
+      if (skipped.some((entry) => entry.number === pr.number && entry.head === pr.head && entry.reason === reason)) return
+      skipped = [{ number: pr.number, ...(pr.head === undefined ? {} : { head: pr.head }), reason, at: now }, ...skipped].slice(0, MAX_SKIPPED)
+    }
+    let started = 0
+    for (const pr of open) {
+      const key = String(pr.number)
+      if (item.watch === undefined) {
+        // The first look only learns what is open.
         seen.add(pr.number)
+        if (pr.head !== undefined) heads[key] = pr.head
+        continue
       }
-    } else for (const pr of open) seen.add(pr.number)
-    return { ...item, watch: { polledAt: now, seen: [...seen].slice(-MAX_SEEN) } }
+      const pushed = pr.head !== undefined && heads[key] !== undefined && heads[key] !== pr.head
+      const fresh = !seen.has(pr.number) || pushed
+      if (!fresh) {
+        // A pull request seen before heads were kept learns its head without a run.
+        if (pr.head !== undefined && heads[key] === undefined) heads[key] = pr.head
+        continue
+      }
+      // A draft is looked at again once it is ready: it is neither marked seen nor given a head.
+      if (pr.draft === true) {
+        skip(pr, "draft")
+        continue
+      }
+      if (pr.changed !== undefined && pr.changed > MAX_PR_CHANGED_LINES) {
+        skip(pr, "too-large")
+        seen.add(pr.number)
+        if (pr.head !== undefined) heads[key] = pr.head
+        continue
+      }
+      if (started >= MAX_PR_RUNS_PER_POLL || fired.length >= MAX_PR_RUNS_PER_HOUR) {
+        if (fired.length >= MAX_PR_RUNS_PER_HOUR) skip(pr, "rate-limited")
+        continue
+      }
+      due.push({ workflowId: item.id, name: item.name, root: item.root, trigger: item.trigger.kind, pr })
+      skipped = skipped.filter((entry) => entry.number !== pr.number)
+      started += 1
+      fired = [...fired, now]
+      seen.add(pr.number)
+      if (pr.head !== undefined) heads[key] = pr.head
+    }
+    // A reason that no longer applies, because the pull request closed, is not shown.
+    const openNumbers = new Set(open.map((pr) => pr.number))
+    skipped = skipped.filter((entry) => openNumbers.has(entry.number))
+    // Only the newest are kept, so the file stays small; the list shows the newest 20, so an older one is not asked about again.
+    const kept = [...seen].slice(-MAX_SEEN)
+    for (const key of Object.keys(heads)) if (!kept.includes(Number(key))) delete heads[key]
+    return { ...item, watch: { polledAt: now, seen: kept, ...(Object.keys(heads).length === 0 ? {} : { heads }), ...(fired.length === 0 ? {} : { fired }), ...(skipped.length === 0 ? {} : { skipped }) } }
   })
   return { all: next, due }
 }
@@ -276,7 +351,30 @@ function storedOf(value: unknown): StoredWorkflow | undefined {
     updatedAt: number(item.updatedAt) ?? number(item.createdAt) ?? 0,
     ...(enabledAt === undefined ? {} : { enabledAt }),
     ...(firedAt === undefined ? {} : { firedAt }),
-    ...(watch === undefined || number(watch.polledAt) === undefined || !Array.isArray(watch.seen) ? {} : { watch: { polledAt: number(watch.polledAt) ?? 0, seen: watch.seen.filter((entry): entry is number => Number.isSafeInteger(entry)).slice(-MAX_SEEN) } }),
+    ...(watch === undefined || number(watch.polledAt) === undefined || !Array.isArray(watch.seen) ? {} : { watch: watchOf(watch) }),
     runs,
+  }
+}
+
+/** A stored watch, keeping only what parses. */
+function watchOf(watch: Record<string, unknown>): WorkflowWatch {
+  const isNumber = (entry: unknown): entry is number => typeof entry === "number" && Number.isSafeInteger(entry)
+  const heads = typeof watch.heads === "object" && watch.heads !== null && !Array.isArray(watch.heads) ? Object.entries(watch.heads as Record<string, unknown>).filter(([key, head]) => /^\d{1,9}$/.test(key) && typeof head === "string" && /^[0-9a-f]{40,64}$/.test(head)).slice(0, MAX_SEEN) : []
+  const fired = Array.isArray(watch.fired) ? watch.fired.filter((at): at is number => typeof at === "number" && Number.isFinite(at)).slice(-MAX_PR_RUNS_PER_HOUR * 2) : []
+  const skipped = Array.isArray(watch.skipped)
+    ? watch.skipped.slice(0, MAX_SKIPPED).flatMap((entry: unknown): SkippedPullRequest[] => {
+        if (typeof entry !== "object" || entry === null) return []
+        const item = entry as Record<string, unknown>
+        const reason = item.reason
+        if (!isNumber(item.number) || (reason !== "draft" && reason !== "too-large" && reason !== "rate-limited") || typeof item.at !== "number" || !Number.isFinite(item.at)) return []
+        return [{ number: item.number, ...(typeof item.head === "string" && /^[0-9a-f]{40,64}$/.test(item.head) ? { head: item.head } : {}), reason, at: item.at }]
+      })
+    : []
+  return {
+    polledAt: typeof watch.polledAt === "number" ? watch.polledAt : 0,
+    seen: (watch.seen as unknown[]).filter(isNumber).slice(-MAX_SEEN),
+    ...(heads.length === 0 ? {} : { heads: Object.fromEntries(heads) as Record<string, string> }),
+    ...(fired.length === 0 ? {} : { fired }),
+    ...(skipped.length === 0 ? {} : { skipped }),
   }
 }
