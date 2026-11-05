@@ -4,6 +4,10 @@ All notable changes to Runrail will be documented here.
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-11-05
+
+- Version bump to match Runrail Desktop 0.4.1. No engine changes.
+
 ## [0.4.0] - 2026-11-05
 
 - Add Grok Build as a coding tool (`--backend grok`), run through its own Agent
