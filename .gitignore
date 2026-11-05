@@ -40,3 +40,29 @@ coverage/
 
 # Launch assets stay local
 /product-hunt-assets/
+
+# Files under docs/ stay local unless listed here.
+/docs/*
+!/docs/COMPATIBILITY.md
+!/docs/DEPLOYMENT.md
+!/docs/accounts.md
+!/docs/benchmarks/
+!/docs/cli.md
+!/docs/control-desktop-capabilities.md
+!/docs/control-protocol.md
+!/docs/feature-status.md
+!/docs/harness-compatibility.md
+!/docs/harness-sdk.md
+!/docs/library.md
+!/docs/native-capability-matrix.md
+!/docs/native-product-boundary.md
+!/docs/packages.md
+!/docs/performance.md
+!/docs/pi-compatibility.md
+!/docs/pi-extensions.md
+!/docs/plugin-compatibility.md
+!/docs/provider-matrix.md
+!/docs/release-certification.md
+!/docs/security-model.md
+!/docs/sharing.md
+!/docs/vendor/
