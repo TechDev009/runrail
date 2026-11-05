@@ -9,6 +9,9 @@ All notable changes to Runrail will be documented here.
   drafts alone until they are ready, skips pull requests over 4,000 changed
   lines, and starts at most six runs an hour per workflow. Each skipped pull
   request is listed with its reason in the workflow's stored watch.
+- A workflow's agent step can be marked `readOnly`: its turn then always runs
+  in the tool's plan mode, whatever access the step names, so text from outside
+  such as a pull request cannot make it edit files or run commands.
 
 ## [0.4.1] - 2026-11-05
 

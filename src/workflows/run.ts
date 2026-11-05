@@ -300,7 +300,7 @@ export class WorkflowRuns {
       case "agent": {
         const next = run.workflow.steps[run.workflow.steps.indexOf(step) + 1]
         const ask = next?.kind === "decision" ? `\n\nThen answer this: ${next.question}\n${DECISION_FORMAT}` : ""
-        run.answers.set(step.id, await this.#solo(run, entry, step.runsOn, `${this.#fill(run, step.prompt, true)}${ask}`))
+        run.answers.set(step.id, await this.#solo(run, entry, step.runsOn, `${this.#fill(run, step.prompt, true)}${ask}`, step.readOnly === true))
         return
       }
       case "setup": {
@@ -402,15 +402,19 @@ export class WorkflowRuns {
     entry.note = `opened #${String(opened.number)}`
   }
 
-  /** One turn on `runsOn`: a one-role setup run in the run's worktree. Returns its answer. */
-  async #solo(run: Run, entry: WorkflowRunStep, runsOn: SetupRole, prompt: string): Promise<string> {
+  /**
+   * One turn on `runsOn`: a one-role setup run in the run's worktree. Returns its answer. A read-only
+   * turn always runs in the tool's plan mode, which cannot edit files or run commands whatever
+   * access the step names, so text from outside the computer (a pull request) cannot make it write.
+   */
+  async #solo(run: Run, entry: WorkflowRunStep, runsOn: SetupRole, prompt: string, readOnly = false): Promise<string> {
     const remaining = Math.max(1, Math.ceil(this.#budgetLeft(run) / 60_000))
     const setup: Setup = { id: "workflow-step", name: `${run.workflow.name}: ${entry.title}`.slice(0, 80), roles: { executor: runsOn }, rules: { approvePlan: false, reviewRounds: 0, budget: { maxTurns: 1, maxMinutes: remaining } } }
     let answer = ""
     const pending = this.options.setupRuns.pending
     const port: SetupTurnPort = {
       turn: async (setupRunId, request, signal) => {
-        const result = await pending.turn(setupRunId, request, signal)
+        const result = await pending.turn(setupRunId, readOnly ? { ...request, mode: "plan", access: "ask" } : request, signal)
         answer = result.text ?? ""
         return result
       },
