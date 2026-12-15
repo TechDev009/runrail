@@ -655,7 +655,7 @@ async function serveControl(
         // stream is silent for longer, and each call bounds its own work, so an authorized request is exempt.
         const header = request.headers.get("authorization")
         if (authorized(header, token) || (browserBridge !== undefined && authorized(header, browserBridge.endpointToken)) || (threadsBridge !== undefined && authorized(header, threadsBridge.endpointToken)) || (computerBridge !== undefined && authorized(header, computerBridge.endpointToken)) || (imageService !== undefined && authorized(header, imagesToken)) || (connectorsEndpoint !== undefined && authorized(header, connectorsToken))) server.timeout(request, 0)
-        return handleRequest(request, token, maxBodyBytes, controller, nativeRuntime, contract, options.pluginManager, options.connectorRegistry, options.agentCoordinator, options.terminalBridge, unavailableTerminalCapabilities, services, allowRemote)
+        return handleRequest(request, token, maxBodyBytes, controller, nativeRuntime, contract, options.pluginManager, options.connectorRegistry, options.agentCoordinator, options.terminalBridge, unavailableTerminalCapabilities, services)
       },
     })
   } catch (error) {
@@ -757,11 +757,10 @@ async function handleRequest(
   terminalBridge: RunrailTerminalBridge | undefined,
   unavailableTerminalCapabilities: ReadonlySet<TerminalControlCapability>,
   services: ControlServices,
-  allowRemote: boolean,
 ): Promise<Response> {
   const url = new URL(request.url)
   if (url.pathname === "/health" && request.method === "GET") {
-    if (allowRemote && !authorized(request.headers.get("authorization"), token)) {
+    if (!authorized(request.headers.get("authorization"), token)) {
       return jsonResponse({ ok: true })
     }
     return jsonResponse({

@@ -369,7 +369,7 @@ describe("skill invocation over the control RPC", () => {
 
   test("a message that lists a skill sends its body with that turn only", async () => {
     const { rpc, requests, url } = await start()
-    const health = await (await fetch(`${url}/health`)).json() as { capabilityStatus: Record<string, string> }
+    const health = await (await fetch(`${url}/health`, { headers: { authorization: `Bearer ${token}` } })).json() as { capabilityStatus: Record<string, string> }
     expect(health.capabilityStatus["skills.invoke"]).toBe("available")
     expect((await rpc("turn.enqueue", { message: { text: "tidy this", skills: ["tidy"] } })).status).toBe(200)
     expect(requests.at(-1)!.messages.some((message) => message.text.includes("TIDY-SKILL-BODY"))).toBe(true)

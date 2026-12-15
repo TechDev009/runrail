@@ -75,7 +75,7 @@ describe("control secret entry", () => {
     try {
       const options = { cwd, backend: "native" as const, sessionDir, sessionId: "secret-session", loadExtensions: false, model, nativeAccountsDir: accountsDir }
       first = await startRunrailControlRpcServer({ ...options, nativeCredentialVault: new FileCredentialVault({ root: vaultDir }) })
-      const health = await (await fetch(`${first.handle.url}/health`)).json() as { capabilities: string[]; capabilityStatus: Record<string, string> }
+      const health = await (await fetch(`${first.handle.url}/health`, { headers: { authorization: `Bearer ${first.handle.token}` } })).json() as { capabilities: string[]; capabilityStatus: Record<string, string> }
       expect(health.capabilities).toContain("account.secrets")
       expect(health.capabilityStatus["account.secrets"]).toBe("available")
 
@@ -245,7 +245,7 @@ describe("control secret entry", () => {
     let running: Running | undefined
     try {
       running = await startRunrailControlRpcServer({ cwd, backend: "native", sessionDir, sessionId: "secret-off", loadExtensions: false, model })
-      const health = await (await fetch(`${running.handle.url}/health`)).json() as { capabilityStatus: Record<string, string> }
+      const health = await (await fetch(`${running.handle.url}/health`, { headers: { authorization: `Bearer ${running.handle.token}` } })).json() as { capabilityStatus: Record<string, string> }
       expect(health.capabilityStatus["account.secrets"]).toBe("configurable")
       // Status stays caller-owned when no vault backs the account, as before.
       const created = await rpc(running, "account.create", { accountId: "account-key", provider: "openai", label: "Key", authMode: "api-key", status: "ready" })

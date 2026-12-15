@@ -124,3 +124,17 @@ test("checkpoint excludes are derived from the sensitive file rules", async () =
   expect(SENSITIVE_IGNORE_PATTERNS).toContain("**/.[cC][oO][nN][fF][iI][gG]/[gG][cC][lL][oO][uU][dD]/")
   expect(SENSITIVE_IGNORE_PATTERNS).toContain("*.[jJ][kK][sS]")
 })
+
+test("search treats skip and ignore as literal file contents", async () => {
+  const root = await mkdtemp(join(tmpdir(), "runrail-search-"))
+  try {
+    const policy = await createWorkspacePolicy(root)
+    for (const word of ["skip", "ignore"]) {
+      const path = word + ".txt"
+      await writeFile(join(root, path), word)
+      expect(await policy.search(undefined, word)).toEqual([{ path, line: 1, text: word }])
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})

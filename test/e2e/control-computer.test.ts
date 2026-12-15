@@ -32,7 +32,7 @@ async function start(withTools: boolean) {
     const response = await fetch(`${running.handle.url}/rpc`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify({ method, params }) })
     return { status: response.status, body: (await response.json()) as { ok: boolean; result?: any; error?: { code: string; message: string } } }
   }
-  const capability = async () => ((await (await fetch(`${running.handle.url}/health`)).json()) as { capabilityStatus: Record<string, string> }).capabilityStatus["computer.tools"]
+  const capability = async () => ((await (await fetch(`${running.handle.url}/health`, { headers: { authorization: `Bearer ${running.handle.token}` } })).json()) as { capabilityStatus: Record<string, string> }).capabilityStatus["computer.tools"]
   return { running, rpc, frames, bridge, capability }
 }
 

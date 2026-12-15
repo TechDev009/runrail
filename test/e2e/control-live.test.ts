@@ -54,7 +54,7 @@ test("live frames flow over turn results, the live RPC, and the event stream", a
   const headers = { authorization: `Bearer ${token}`, "content-type": "application/json" }
   const rpc = (method: string, params: Record<string, unknown> = {}) => fetch(`${running.handle.url}/rpc`, { method: "POST", headers, body: JSON.stringify({ method, params }) })
 
-  const health = await (await fetch(`${running.handle.url}/health`)).json() as { capabilities: string[]; capabilityStatus: Record<string, string> }
+  const health = await (await fetch(`${running.handle.url}/health`, { headers: { authorization: `Bearer ${running.handle.token}` } })).json() as { capabilities: string[]; capabilityStatus: Record<string, string> }
   expect(health.capabilities).toContain("live.frames")
   expect(health.capabilityStatus["live.frames"]).toBe("available")
 

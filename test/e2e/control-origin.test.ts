@@ -9,7 +9,14 @@ test("a browser page or a DNS-rebound name never reaches the control plane, heal
   const running = await startRunrailControlRpcServer({ cwd, backend: "native", loadExtensions: false, authToken: token, nativeAccountsDir: join(cwd, "accounts"), model: { complete: () => ({ type: "text", text: "done" }) } })
   try {
     const url = running.handle.url
-    expect((await fetch(`${url}/health`)).status).toBe(200)
+    const unauth = await fetch(`${url}/health`)
+    expect(unauth.status).toBe(200)
+    expect(await unauth.json()).toEqual({ ok: true })
+    const invalid = await fetch(`${url}/health`, { headers: { authorization: "Bearer invalid" } })
+    expect(await invalid.json()).toEqual({ ok: true })
+    const authed = await fetch(`${url}/health`, { headers: { authorization: `Bearer ${token}` } })
+    expect(authed.status).toBe(200)
+    expect(await authed.json()).toMatchObject({ ok: true, capabilities: expect.any(Array), capabilityStatus: expect.any(Object) })
     const fromPage = await fetch(`${url}/health`, { headers: { origin: "https://evil.example" } })
     expect([fromPage.status, ((await fromPage.json()) as { error: string }).error]).toEqual([403, "CONTROL_ORIGIN_REFUSED"])
     const rebound = await fetch(`${url}/rpc`, { method: "POST", headers: { host: "evil.example:80", authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify({ method: "session.snapshot" }) })

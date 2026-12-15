@@ -20,14 +20,14 @@ async function tempDir(prefix: string): Promise<string> {
 
 type Rpc = (method: string, params?: Record<string, unknown>) => Promise<{ readonly status: number; readonly body: any }>
 
-async function start(options: Record<string, unknown>): Promise<{ readonly rpc: Rpc; readonly url: string }> {
+async function start(options: Record<string, unknown>): Promise<{ readonly rpc: Rpc; readonly url: string; readonly token: string }> {
   const running = await startRunrailControlRpcServer({ backend: "native", authToken: token, loadExtensions: false, verificationCommand: verifier, ...options } as Parameters<typeof startRunrailControlRpcServer>[0])
   cleanup.push(() => running.handle.stop())
   const rpc: Rpc = async (method, params = {}) => {
     const response = await fetch(`${running.handle.url}/rpc`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify({ method, params }) })
     return { status: response.status, body: await response.json() }
   }
-  return { rpc, url: running.handle.url }
+  return { rpc, url: running.handle.url, token }
 }
 
 const toolModel = {
@@ -59,7 +59,7 @@ test("peek gives what the thread's own read gives, and changes nothing on disk",
   const { workspace, read } = await threadWithHistory(threadsDir, "thread-a")
   expect(read.items.length).toBeGreaterThan(1)
   const system = await start({ cwd: await tempDir("runrail-peek-system-"), model: toolModel, threadsDir })
-  const health = await (await fetch(`${system.url}/health`)).json() as { capabilityStatus: Record<string, string> }
+  const health = await (await fetch(`${system.url}/health`, { headers: { authorization: `Bearer ${system.token}` } })).json() as { capabilityStatus: Record<string, string> }
   expect(health.capabilityStatus["conversation.peek"]).toBe("available")
 
   const before = await snapshotOf(threadsDir)
@@ -105,7 +105,7 @@ test("peek refuses bad input, and is unavailable without a threads folder", asyn
   expect(await refused({ threadId: "thread-a", workspace, maxItems: 2049 })).toEqual([400, "CONTROL_INVALID_INPUT"])
 
   const plain = await start({ cwd: await tempDir("runrail-peek-plain-"), model: toolModel })
-  const health = await (await fetch(`${plain.url}/health`)).json() as { capabilityStatus: Record<string, string> }
+  const health = await (await fetch(`${plain.url}/health`, { headers: { authorization: `Bearer ${plain.token}` } })).json() as { capabilityStatus: Record<string, string> }
   expect(health.capabilityStatus["conversation.peek"]).toBe("configurable")
   const unavailable = await plain.rpc("conversation.peek", { threadId: "thread-a", workspace })
   expect([unavailable.status, unavailable.body.error?.code]).toEqual([501, "CONTROL_CAPABILITY_UNAVAILABLE"])

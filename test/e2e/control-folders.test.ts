@@ -40,7 +40,7 @@ async function start() {
 
 test("a related folder's files are listed, read and saved by folder, with paths relative to it", async () => {
   const { api, rpc, running } = await start()
-  const health = await (await fetch(`${running.handle.url}/health`)).json() as { capabilityStatus: Record<string, string> }
+  const health = await (await fetch(`${running.handle.url}/health`, { headers: { authorization: `Bearer ${running.handle.token}` } })).json() as { capabilityStatus: Record<string, string> }
   expect(health.capabilityStatus["workspace.folders"]).toBe("available")
   const listed = await rpc("workspace.list", { folder: api })
   expect(listed.body.result.entries.map((entry: { path: string }) => entry.path).filter((path: string) => !path.startsWith(".git"))).toEqual(["server.ts"])

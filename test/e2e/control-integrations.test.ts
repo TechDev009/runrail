@@ -25,7 +25,7 @@ test("control RPC exposes caller-owned connectors and bounded agents", async () 
   try {
     running = await startRunrailControlRpcServer({ cwd, backend: "native", loadExtensions: false, model: { complete: () => ({ type: "text", text: "done" }) }, authToken: token, connectorRegistry: connectors, agentCoordinator: agents })
     const headers = { authorization: `Bearer ${token}`, "content-type": "application/json" }
-    const health = await fetch(`${running.handle.url}/health`)
+    const health = await fetch(`${running.handle.url}/health`, { headers: { authorization: `Bearer ${running.handle.token}` } })
     expect(await health.json()).toMatchObject({ capabilities: expect.arrayContaining(["connectors", "agents"]) })
     const list = await fetch(`${running.handle.url}/rpc`, { method: "POST", headers, body: JSON.stringify({ method: "connector.list" }) })
     expect(await list.json()).toMatchObject({ ok: true, result: [{ id: "fixture" }] })

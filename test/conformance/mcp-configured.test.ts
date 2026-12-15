@@ -127,7 +127,7 @@ describe("MCP servers from the behavior file", () => {
       authToken: token,
     })
     try {
-      const health = await (await fetch(`${server.handle.url}/health`)).json() as { readonly capabilityStatus: Record<string, string> }
+      const health = await (await fetch(`${server.handle.url}/health`, { headers: { authorization: `Bearer ${server.handle.token}` } })).json() as { readonly capabilityStatus: Record<string, string> }
       expect(health.capabilityStatus.mcp).toBe("available")
       const response = await fetch(`${server.handle.url}/rpc`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify({ method: "mcp.status", params: {} }) })
       expect(await response.json()).toEqual({ ok: true, result: { servers: [{ name: "fixture", state: "ready", tools: 3 }, { name: "paused", state: "off", tools: 0 }] } })

@@ -1,7 +1,7 @@
 # Desktop control capabilities
 
 The native control contract is intentionally one session and one project per
-process. `/health`, `control.ready`, and `control.describe` expose both the
+process. Authenticated `/health`, `control.ready`, and `control.describe` expose both the
 stable capability names and `capabilityStatus`.
 
 Capability states are:

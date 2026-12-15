@@ -125,7 +125,7 @@ const localAccount = (baseUrl: string, extra: Record<string, unknown> = {}) => (
 describe("control connections", () => {
   test("advertises the capability and lists every preset without a secret", async () => {
     const { running } = await start()
-    const health = await (await fetch(`${running.handle.url}/health`)).json() as { capabilities: string[]; capabilityStatus: Record<string, string> }
+    const health = await (await fetch(`${running.handle.url}/health`, { headers: { authorization: `Bearer ${running.handle.token}` } })).json() as { capabilities: string[]; capabilityStatus: Record<string, string> }
     expect(health.capabilities).toContain("connections")
     expect(health.capabilityStatus.connections).toBe("available")
 

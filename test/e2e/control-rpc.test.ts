@@ -24,7 +24,7 @@ describe("Runrail control RPC", () => {
         loadExtensions: false,
         model: { complete: () => ({ type: "text", text: "control secret response" }) },
       })
-      const health = await fetch(`${running.handle.url}/health`)
+      const health = await fetch(`${running.handle.url}/health`, { headers: { authorization: `Bearer ${running.handle.token}` } })
       expect(health.status).toBe(200)
       expect(await health.json()).toMatchObject({ ok: true, protocol: 1 })
       const unauthorized = await fetch(`${running.handle.url}/rpc`, {
@@ -147,7 +147,7 @@ describe("Runrail control RPC", () => {
         loadExtensions: false,
         model: { complete: () => ({ type: "text", text: "contract response" }) },
       })
-      const health = await fetch(`${running.handle.url}/health`)
+      const health = await fetch(`${running.handle.url}/health`, { headers: { authorization: `Bearer ${running.handle.token}` } })
       const healthBody = await health.json() as Record<string, unknown>
       expect(health.status).toBe(200)
       expect(healthBody).toMatchObject({

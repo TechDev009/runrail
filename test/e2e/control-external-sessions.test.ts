@@ -133,7 +133,7 @@ test("external sessions list only this workspace, newest first, with titles and 
   cleanup.push(() => running.handle.stop())
   const rpc = rpcFor(running.handle.url)
 
-  const health = await (await fetch(`${running.handle.url}/health`)).json() as { capabilityStatus: Record<string, string> }
+  const health = await (await fetch(`${running.handle.url}/health`, { headers: { authorization: `Bearer ${running.handle.token}` } })).json() as { capabilityStatus: Record<string, string> }
   expect(health.capabilityStatus["session.external"]).toBe("available")
 
   const listed = await rpc("session.external.list")
@@ -367,7 +367,7 @@ test("external import needs caller-owned transcript storage", async () => {
   const { cwd, roots } = await fixtures()
   const running = await startRunrailControlRpcServer({ cwd, backend: "native", authToken: token, loadExtensions: false, externalSessionRoots: roots, model: capturingModel([]) })
   cleanup.push(() => running.handle.stop())
-  const health = await (await fetch(`${running.handle.url}/health`)).json() as { capabilityStatus: Record<string, string> }
+  const health = await (await fetch(`${running.handle.url}/health`, { headers: { authorization: `Bearer ${running.handle.token}` } })).json() as { capabilityStatus: Record<string, string> }
   expect(health.capabilityStatus["session.external"]).toBe("configurable")
   const refused = await rpcFor(running.handle.url)("session.external.import", { source: "pi", id: PI_ID })
   expect([refused.status, (refused.body.error as { code: string }).code]).toEqual([501, "CONTROL_TRANSCRIPT_UNAVAILABLE"])

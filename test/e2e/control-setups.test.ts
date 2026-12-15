@@ -61,7 +61,7 @@ async function start(projectSetups: readonly unknown[] = [{ ...SOLO, id: "team",
     })
     return { status: response.status, body: await response.json() }
   }
-  const health = (await (await fetch(`${running.handle.url}/health`)).json()) as { capabilityStatus: Record<string, string> }
+  const health = (await (await fetch(`${running.handle.url}/health`, { headers: { authorization: `Bearer ${running.handle.token}` } })).json()) as { capabilityStatus: Record<string, string> }
   // The project's "team" runs a check, so it runs once the person trusts it.
   const trustTeam = async (): Promise<void> => {
     const team = (await rpc("setup.list")).body.result.setups.find((setup: { id: string }) => setup.id === "team")

@@ -26,7 +26,7 @@ async function startWithTerminal(env: Record<string, string> = {}) {
     const response = await fetch(`${running.handle.url}/rpc`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify({ method, params }) })
     return { status: response.status, body: await response.json() }
   }
-  const health = await (await fetch(`${running.handle.url}/health`)).json() as { capabilityStatus: Record<string, string> }
+  const health = await (await fetch(`${running.handle.url}/health`, { headers: { authorization: `Bearer ${running.handle.token}` } })).json() as { capabilityStatus: Record<string, string> }
   return { rpc, health, bridge, cwd }
 }
 

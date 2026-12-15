@@ -209,27 +209,29 @@ function rootPolicy(root: string): RootPolicy {
       const entries = await walk(input, (path, type) => type === "file", 16, MAX_SEARCH_FILES, (name) => !GENERATED_FOLDERS.has(name.toLowerCase()), report)
       const matches: WorkspaceSearchMatch[] = []
       const CONCURRENCY = 24
+      type SearchRead = { readonly kind: "ok"; readonly content: string } | { readonly kind: "skip" } | { readonly kind: "ignore" }
       for (let offset = 0; offset < entries.length; offset += CONCURRENCY) {
         const batch = entries.slice(offset, offset + CONCURRENCY)
-        const contents = await Promise.all(
-          batch.map(async (entry): Promise<string | "skip" | "ignore"> => {
-            if (entry.type !== "file") return "ignore"
-            if ((entry.bytes ?? 0) > maxFileBytes) return "skip"
+        const results = await Promise.all(
+          batch.map(async (entry): Promise<SearchRead> => {
+            if (entry.type !== "file") return { kind: "ignore" }
+            if ((entry.bytes ?? 0) > maxFileBytes) return { kind: "skip" }
             try {
-              return await policy.read(entry.path, maxFileBytes)
+              return { kind: "ok", content: await policy.read(entry.path, maxFileBytes) }
             } catch {
-              return "skip"
+              return { kind: "skip" }
             }
           }),
         )
         for (let i = 0; i < batch.length; i += 1) {
           const entry = batch[i]!
-          const content = contents[i]!
-          if (content === "ignore") continue
-          if (content === "skip") {
+          const result = results[i]!
+          if (result.kind === "ignore") continue
+          if (result.kind === "skip") {
             if (report !== undefined) report.skipped += 1
             continue
           }
+          const { content } = result
           if (content.includes("\0")) continue
           const lines = content.split(/\r?\n/)
           for (let index = 0; index < lines.length; index += 1) {

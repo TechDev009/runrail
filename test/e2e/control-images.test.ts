@@ -106,7 +106,7 @@ test("the connection's own list names its image models, and the person's pick is
 test("the agent's picture is made with the stored key and saved in the workspace", async () => {
   const endpoint = provider()
   const { running, rpc, send, cwd, requests, toolText } = await start({ prompt: "a lighthouse at dusk", path: "art/hero.png", shape: "landscape" })
-  const health = await (await fetch(`${running.handle.url}/health`)).json() as { capabilityStatus: Record<string, string> }
+  const health = await (await fetch(`${running.handle.url}/health`, { headers: { authorization: `Bearer ${running.handle.token}` } })).json() as { capabilityStatus: Record<string, string> }
   expect(health.capabilityStatus["image.tools"]).toBe("available")
   await connect(rpc, send, endpoint.baseUrl)
   await rpc("connection.setImageModel", { connectionId: "conn-local", model: "gpt-image-1" })
@@ -143,7 +143,7 @@ test("a picture is never saved outside the workspace", async () => {
 
 test("without the switch the capability is configurable and the tool is not offered", async () => {
   const { running, rpc, requests } = await start({ prompt: "a cat", path: "cat.png" }, {})
-  const health = await (await fetch(`${running.handle.url}/health`)).json() as { capabilityStatus: Record<string, string> }
+  const health = await (await fetch(`${running.handle.url}/health`, { headers: { authorization: `Bearer ${running.handle.token}` } })).json() as { capabilityStatus: Record<string, string> }
   expect(health.capabilityStatus["image.tools"]).toBe("configurable")
   expect((await fetch(`${running.handle.url}/images`, { method: "POST", body: "{}" })).status).toBe(404)
   await rpc("turn.enqueue", { message: "hello" })

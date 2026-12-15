@@ -99,7 +99,7 @@ describe("what Nifra adds is reported", () => {
     const token = "nifra-status-test-token"
     const server = await startRunrailControlRpcServer({ cwd: ws.cwd, backend: "native", loadExtensions: false, model: { complete: () => ({ type: "text", text: "ok" }) }, verifyAfterTurn: false, authToken: token })
     try {
-      const health = (await (await fetch(`${server.handle.url}/health`)).json()) as { readonly capabilityStatus: Record<string, string> }
+      const health = (await (await fetch(`${server.handle.url}/health`, { headers: { authorization: `Bearer ${server.handle.token}` } })).json()) as { readonly capabilityStatus: Record<string, string> }
       expect(health.capabilityStatus.nifra).toBe("available")
       const response = await fetch(`${server.handle.url}/rpc`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify({ method: "nifra.status", params: {} }) })
       expect(await response.json()).toEqual({ ok: true, result: { mcp: true, pi: false, check: false } })

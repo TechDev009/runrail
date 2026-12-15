@@ -28,7 +28,7 @@ test("tool starts carry a bounded presentation over turn results and the event s
   cleanup.push(() => running.handle.stop())
   const headers = { authorization: `Bearer ${token}`, "content-type": "application/json" }
 
-  const health = await (await fetch(`${running.handle.url}/health`)).json() as { capabilityStatus: Record<string, string> }
+  const health = await (await fetch(`${running.handle.url}/health`, { headers: { authorization: `Bearer ${running.handle.token}` } })).json() as { capabilityStatus: Record<string, string> }
   expect(health.capabilityStatus["tool.presentation"]).toBe("available")
 
   const turn = await fetch(`${running.handle.url}/rpc`, { method: "POST", headers, body: JSON.stringify({ method: "turn.enqueue", params: { message: "read the notes" } }) })

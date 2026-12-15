@@ -28,7 +28,7 @@ test("desktop control rejects unconfigured caller-owned bridges and exposes boun
       return { response, body: await response.json() }
     }
 
-    const health = await fetch(`${running.handle.url}/health`)
+    const health = await fetch(`${running.handle.url}/health`, { headers: { authorization: `Bearer ${running.handle.token}` } })
     expect(await health.json()).toMatchObject({
       capabilityStatus: {
         connectors: "configurable",
@@ -152,7 +152,7 @@ test("desktop control exposes configured connector, agent, transcript, workspace
       return { response, body: await response.json() }
     }
 
-    const health = await fetch(`${running.handle.url}/health`)
+    const health = await fetch(`${running.handle.url}/health`, { headers: { authorization: `Bearer ${running.handle.token}` } })
     expect(await health.json()).toMatchObject({
       capabilityStatus: {
         connectors: "available",

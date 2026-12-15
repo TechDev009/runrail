@@ -52,7 +52,7 @@ async function start(): Promise<{ running: Running; accountsDir: string; vault: 
 describe("coding-tool sign-in over control", () => {
   test("a separate Claude Code account: its own folder, the tool's own login and status, and a confirmed sign-out", async () => {
     const { running, accountsDir } = await start()
-    const health = await (await fetch(`${running.handle.url}/health`)).json() as { capabilities: string[] }
+    const health = await (await fetch(`${running.handle.url}/health`, { headers: { authorization: `Bearer ${running.handle.token}` } })).json() as { capabilities: string[] }
     expect(health.capabilities).toContain("connection.signin")
 
     const added = await rpc(running, "connection.addTool", { tool: "claude-code", separateAccount: true })
@@ -83,7 +83,7 @@ describe("coding-tool sign-in over control", () => {
 
   test("a sign-in terminal runs the tool's own login, takes what the person types, and ends", async () => {
     const { running } = await start()
-    const health = await (await fetch(`${running.handle.url}/health`)).json() as { capabilities: string[] }
+    const health = await (await fetch(`${running.handle.url}/health`, { headers: { authorization: `Bearer ${running.handle.token}` } })).json() as { capabilities: string[] }
     expect(health.capabilities).toContain("connection.login")
     await rpc(running, "connection.addTool", { tool: "claude-code", separateAccount: true })
 

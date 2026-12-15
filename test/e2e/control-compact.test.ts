@@ -128,7 +128,7 @@ describe("compaction and usage over the control RPC", () => {
   test("the contract offers compaction where the backend has it, and the RPCs answer", async () => {
     const usage: RunrailUsageReading = { context: { usedTokens: 120, windowTokens: 1000, estimated: true }, plan: { type: "plan.limits", source: "claude-code", windows: [{ id: "five-hour", usedPercent: 12 }] } }
     const { running, rpc } = await serverFor(toolBackend({ compact: async (sessionId, reason) => compactedEvent(sessionId, reason), usage }))
-    const health = await (await fetch(`${running.handle.url}/health`)).json() as { capabilities: string[]; capabilityStatus: Record<string, string> }
+    const health = await (await fetch(`${running.handle.url}/health`, { headers: { authorization: `Bearer ${running.handle.token}` } })).json() as { capabilities: string[]; capabilityStatus: Record<string, string> }
     expect(health.capabilities).toEqual(expect.arrayContaining(["session.compact", "session.usage"]))
     expect(health.capabilityStatus["session.compact"]).toBe("available")
     expect(health.capabilityStatus["session.usage"]).toBe("available")
