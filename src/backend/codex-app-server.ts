@@ -14,7 +14,7 @@ import {
 import { RUNRAIL_VERSION } from "../version.ts"
 import { HarnessAuthError, isRouteEnvironment, parseHarnessAuthOptions, resolveHarnessEnvironment } from "../harness/auth.ts"
 import { codexModels } from "../harness/detect.ts"
-import { HARNESS_ROUTE_LIMITS, HarnessLaunchError, codexEffort, codexEffortFor, codexThreadParameters, effortFromThinking, isVendorSessionId, parseHarnessLaunchOptions, type HarnessLaunchOptions } from "../harness/launch.ts"
+import { HARNESS_ROUTE_LIMITS, HarnessLaunchError, isHarnessModelId, codexEffort, codexEffortFor, codexThreadParameters, effortFromThinking, isVendorSessionId, parseHarnessLaunchOptions, type HarnessLaunchOptions } from "../harness/launch.ts"
 import { eventText, eventTextPieces } from "../harness/event-text.ts"
 import { oneLine } from "../harness/review.ts"
 import { declinedMessage } from "../harness/declined.ts"
@@ -392,6 +392,25 @@ export class CodexAppServerBackend implements AgentBackend {
     this.model = this.nextModel
   }
 
+  async resetModel(sessionId: string): Promise<void> {
+    const session = this.requireSession(sessionId)
+    if (this.model === undefined) return
+    if (this.vendorThreadId !== undefined) {
+      await this.ensureProcess(session.cwd)
+      const configured = await this.request<unknown>("config/read", { cwd: session.cwd }, PLAN_LIMITS_TIMEOUT_MS)
+        .then((result) => record(record(result).config).model)
+        .catch(() => undefined)
+      if (!isHarnessModelId(configured) && this.defaultModel === undefined) await this.readModels()
+      const model = isHarnessModelId(configured) ? configured : this.defaultModel
+      if (model === undefined) throw commandError("COMMAND_AGENT_INVALID", "Codex did not report a default model. Choose a model for this turn.")
+      this.nextModel = model
+      this.defaultModel = model
+    } else {
+      this.nextModel = undefined
+    }
+    this.model = undefined
+  }
+
   async setThinking(sessionId: string, thinking: string): Promise<void> {
     this.requireSession(sessionId)
     // The same mapping as at launch: Off and Min run as Low.
@@ -580,7 +599,7 @@ export class CodexAppServerBackend implements AgentBackend {
         ...(this.nextModel === undefined ? {} : { model: this.nextModel }),
         ...(this.launch.fastMode === undefined ? {} : { serviceTier: this.launch.fastMode ? "fast" : "default" }),
         // Sent with every turn: the thread does not take an effort when it starts.
-        ...(this.effort === undefined ? {} : { effort: codexEffortFor(this.effort, this.listedEfforts.get(this.model ?? this.defaultModel ?? "")) }),
+        ...(this.effort === undefined ? {} : { effort: codexEffortFor(this.effort, this.listedEfforts.get(this.nextModel ?? this.model ?? this.defaultModel ?? "")) }),
         ...(this.nextSandbox === undefined ? {} : { sandboxPolicy: sandboxPolicy(this.nextSandbox, session.cwd, this.launch.addDirs) }),
       }
       this.nextModel = undefined
@@ -721,7 +740,8 @@ export class CodexAppServerBackend implements AgentBackend {
 
   /** What the thread is started or resumed with; a later `setModel` replaces the launch model. */
   private threadParameters(): Record<string, unknown> {
-    return { ...codexThreadParameters(this.launch), ...(this.model === undefined ? {} : { model: this.model }) }
+    const { model: _launchModel, ...parameters } = codexThreadParameters(this.launch)
+    return { ...parameters, ...(this.model === undefined ? {} : { model: this.model }) }
   }
 
   private async storedThread(sessionId: string): Promise<VendorSessionEntry | undefined> {

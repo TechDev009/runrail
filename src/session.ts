@@ -95,6 +95,7 @@ import { reviewFrame } from "./harness/review.ts"
 import type { ProviderModelOptions } from "./providers/types.ts"
 import { NativeBackgroundCommands } from "./background/native-commands.ts"
 import { createToolCatalog } from "./tools/catalog.ts"
+import { modelToolDescriptions } from "./tools/schemas.ts"
 import type { RunrailBrowserAccess } from "./browser/bridge.ts"
 import { BROWSER_MCP_ALLOWED_TOOLS, BROWSER_MCP_HINT } from "./browser/mcp.ts"
 import { CONNECTORS_ACP_HINT, CONNECTORS_MCP_HINT, CONNECTORS_MCP_SERVER, connectorsPermissions } from "./connectors/mcp.ts"
@@ -445,6 +446,7 @@ async function* withinDeadline<T>(events: AsyncIterable<T>, endsAt: number | und
 
 const METRICS_RECORD = "metrics.totals"
 const MAX_COMPACTION_TOKENS = 20_000_000
+const MAX_MODEL_TOOLS = 256
 
 export type RunrailCompactionReason = "manual" | "threshold" | "overflow" | "workflow"
 
@@ -865,7 +867,7 @@ export class RunrailSession {
       const counts = await compact(this.snapshot.id, reason).catch((error: unknown) => {
         throw compactionFailure(error)
       })
-      if (!compactionCount(counts.before) || !compactionCount(counts.after))
+      if (!compactionCount(counts.before) || !compactionCount(counts.after) || counts.after > counts.before)
         throw new RunrailSessionError("SESSION_COMPACT_INVALID", "the backend returned invalid compaction counts")
       const event = isCompactedEvent(counts) ? counts : undefined
       if (event !== undefined) await this.transcriptStore?.append(this.snapshot.id, { kind: event.type, payload: event })
@@ -1692,16 +1694,18 @@ async function createNativeModel(
 }
 
 function mergeNativeTools(tools: readonly NativeTool[]): readonly NativeTool[] {
+  if (tools.length > MAX_MODEL_TOOLS) throw new Error("NATIVE_TOOL_LIMIT")
   const names = new Set<string>()
-  const result: NativeTool[] = []
+  const valid: NativeTool[] = []
   for (const tool of tools) {
     if (tool === null || typeof tool !== "object" || !/^[A-Za-z][A-Za-z0-9._:-]{0,127}$/.test(tool.name) || typeof tool.description !== "string" || tool.description.length > 64 * 1024 || typeof tool.execute !== "function")
       throw new Error("NATIVE_TOOL_INVALID")
     if (names.has(tool.name)) throw new Error("NATIVE_TOOL_DUPLICATE")
     names.add(tool.name)
-    result.push(tool)
+    valid.push(tool)
   }
-  return Object.freeze(result)
+  const descriptions = modelToolDescriptions(valid.map((tool) => tool.description))
+  return Object.freeze(valid.map((tool, index) => Object.freeze({ ...tool, description: descriptions[index]! })))
 }
 
 function mergePluginSnapshots(

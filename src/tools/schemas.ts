@@ -8,6 +8,8 @@ import { BROWSER_TOOL_SCHEMAS } from "../browser/tools.ts"
 export type ToolInputSchema = Readonly<Record<string, unknown>>
 
 const OPEN_SCHEMA: ToolInputSchema = Object.freeze({ type: "object", additionalProperties: true })
+const MAX_MODEL_TOOL_DESCRIPTION_CHARS = 2_048
+const MAX_MODEL_TOOL_DESCRIPTION_TOTAL_CHARS = 32 * 1024
 
 const path = (description: string) => ({ type: "string", description })
 const integer = (description: string, minimum: number, maximum: number) => ({ type: "integer", description, minimum, maximum })
@@ -114,4 +116,19 @@ const SCHEMAS: Readonly<Record<string, ToolInputSchema>> = Object.freeze({
 /** Input schema for a tool name; tools Runrail does not own (plugins, bridged servers) stay open. */
 export function toolInputSchema(name: string): ToolInputSchema {
   return Object.hasOwn(SCHEMAS, name) ? (SCHEMAS[name] as ToolInputSchema) : OPEN_SCHEMA
+}
+
+/** Keep provider tool prose bounded so a plugin cannot consume the model window with descriptions. */
+export function modelToolDescriptions(descriptions: readonly string[]): readonly string[] {
+  let remaining = MAX_MODEL_TOOL_DESCRIPTION_TOTAL_CHARS
+  return Object.freeze(descriptions.map((description) => {
+    const normalized = description.replace(/\s+/g, " ").trim()
+    const limit = Math.min(MAX_MODEL_TOOL_DESCRIPTION_CHARS, remaining)
+    if (limit <= 0) return ""
+    const clipped = normalized.length > limit
+      ? limit < 14 ? normalized.slice(0, limit) : `${normalized.slice(0, limit - 14).trimEnd()} [truncated]`
+      : normalized
+    remaining = Math.max(0, remaining - clipped.length)
+    return clipped
+  }))
 }

@@ -58,3 +58,21 @@ test("the content bridge snapshots attachments for turns and omits them for stee
   port.complete(steer)
   expect(seen[1]?.parts).toEqual([])
 })
+
+test("the content bridge does not send prepared file bytes both inline and as a file part", () => {
+  const file = { kind: "file", path: "notes.txt", text: "UNIQUE_FILE_MARKER", mediaType: "text/plain" } as const
+  const seen: RunrailContentModelRequest[] = []
+  const inner = {
+    complete: (value: RunrailContentModelRequest) => {
+      seen.push(value)
+      return { type: "text" as const, text: "ok" }
+    },
+  }
+  const port = createContentModelPort(inner, () => [{ kind: "text", text: "inspect @notes.txt" }, file])
+  const prepared = "inspect @notes.txt\n\n[Runrail file reference: notes.txt]\nUNIQUE_FILE_MARKER\n[End file reference]"
+
+  port.complete({ ...request(), messages: [{ role: "user", text: prepared }] })
+
+  expect(seen[0]?.messages.at(-1)?.text).toBe("inspect @notes.txt")
+  expect(seen[0]?.parts).toEqual([{ kind: "text", text: "inspect @notes.txt" }, file])
+})

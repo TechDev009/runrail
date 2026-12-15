@@ -340,9 +340,24 @@ export class FileTranscriptStore implements TranscriptStore {
 
   async replay(sessionId: string, visitor: (record: TranscriptRecord) => void | PromiseLike<void>, options: TranscriptReadOptions = {}): Promise<number> {
     if (typeof visitor !== "function") throw new TranscriptStoreError("TRANSCRIPT_INVALID", "replay visitor is invalid")
-    const records = await this.read(sessionId, options)
-    for (const record of records) await visitor(record)
-    return records.length
+    const safeSessionId = validateSessionId(sessionId)
+    const { maxRecords, maxBytes } = validateReadOptions(options, this.maxRecords)
+    const afterSeq = options.afterSeq ?? -1
+    let selected = 0
+    let bytes = 0
+    for await (const record of streamTranscriptRecords(await this.pathFor(safeSessionId), safeSessionId, this.maxEntryBytes, this.maxRecords, this.byteLimit())) {
+      if (record.seq <= afterSeq) continue
+      if (selected >= maxRecords) break
+      const recordBytes = Buffer.byteLength(JSON.stringify(record), "utf8")
+      if (maxBytes !== undefined && bytes + recordBytes > maxBytes) {
+        if (selected === 0) throw new TranscriptStoreError("TRANSCRIPT_LIMIT", "transcript read exceeds the byte limit")
+        break
+      }
+      bytes += recordBytes
+      await visitor(record)
+      selected += 1
+    }
+    return selected
   }
 
   async migrate(source: string | TranscriptBundle): Promise<TranscriptBundle> {
@@ -472,6 +487,69 @@ async function readTranscriptText(path: string, maxBytes: number): Promise<strin
     if (isNotFound(error)) throw error
     if (error instanceof BoundedReadError) throw new TranscriptStoreError("TRANSCRIPT_LIMIT", "transcript exceeds the configured size")
     throw new TranscriptStoreError("TRANSCRIPT_IO", "transcript cannot be read")
+  }
+}
+
+/** Stream complete JSONL records so replay does not materialize the whole transcript at once. */
+async function* streamTranscriptRecords(
+  path: string,
+  sessionId: string,
+  maxEntryBytes: number,
+  maxRecords: number,
+  maxBytes: number,
+): AsyncGenerator<TranscriptRecord> {
+  let handle: Awaited<ReturnType<typeof open>> | undefined
+  try {
+    handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+    const entry = await handle.stat()
+    if (!entry.isFile() || entry.nlink !== 1) throw new TranscriptStoreError("TRANSCRIPT_IO", "transcript is not a private regular file")
+    if (entry.size > maxBytes) throw new TranscriptStoreError("TRANSCRIPT_LIMIT", "transcript exceeds the configured size")
+    const decoder = new TextDecoder("utf-8", { fatal: true })
+    const chunk = Buffer.allocUnsafe(64 * 1024)
+    let offset = 0
+    let buffer = ""
+    let count = 0
+    const consume = (line: string): TranscriptRecord | undefined => {
+      if (line.trim().length === 0) return undefined
+      if (Buffer.byteLength(line, "utf8") > maxEntryBytes) throw new TranscriptStoreError("TRANSCRIPT_LIMIT", "transcript record exceeds its byte limit")
+      let value: unknown
+      try {
+        value = JSON.parse(line) as unknown
+      } catch {
+        throw new TranscriptStoreError("TRANSCRIPT_INVALID", "transcript JSON is malformed")
+      }
+      const record = parseRecord(value, maxEntryBytes)
+      if (record.sessionId !== sessionId || record.seq !== count) throw new TranscriptStoreError("TRANSCRIPT_INVALID", "transcript sequence is not contiguous")
+      count += 1
+      if (count > maxRecords) throw new TranscriptStoreError("TRANSCRIPT_LIMIT", "transcript has too many records")
+      return record
+    }
+    for (;;) {
+      const read = await handle.read(chunk, 0, chunk.byteLength, offset)
+      if (read.bytesRead === 0) break
+      offset += read.bytesRead
+      buffer += decoder.decode(chunk.subarray(0, read.bytesRead), { stream: true })
+      if (Buffer.byteLength(buffer, "utf8") > maxEntryBytes) throw new TranscriptStoreError("TRANSCRIPT_LIMIT", "transcript record exceeds its byte limit")
+      for (;;) {
+        const newline = buffer.indexOf("\n")
+        if (newline < 0) break
+        let line = buffer.slice(0, newline)
+        buffer = buffer.slice(newline + 1)
+        if (line.endsWith("\r")) line = line.slice(0, -1)
+        const record = consume(line)
+        if (record !== undefined) yield record
+      }
+    }
+    buffer += decoder.decode()
+    if (buffer.endsWith("\r")) buffer = buffer.slice(0, -1)
+    const final = consume(buffer)
+    if (final !== undefined) yield final
+  } catch (error) {
+    if (isNotFound(error)) return
+    if (error instanceof TranscriptStoreError) throw error
+    throw new TranscriptStoreError("TRANSCRIPT_IO", "transcript cannot be read")
+  } finally {
+    await handle?.close().catch(() => undefined)
   }
 }
 

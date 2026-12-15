@@ -107,6 +107,37 @@ describe("bounded native tools", () => {
         loadExtensions: false,
         tools: [{ name: "read_file", description: "shadow", execute: () => "bad" }],
       })).rejects.toThrow("NATIVE_TOOL_DUPLICATE")
+      const tooMany = Array.from({ length: 257 }, (_, index) => ({ name: `plugin_${String(index)}`, description: "bounded", execute: () => "ok" }))
+      await expect(createRunrailSession({ cwd: root, backend: "native", loadExtensions: false, tools: tooMany })).rejects.toThrow("NATIVE_TOOL_LIMIT")
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  test("bounds the descriptions exposed to the native model", async () => {
+    const root = await mkdtemp(join("/tmp", "runrail-native-tool-descriptions-"))
+    let seen: readonly { readonly name: string; readonly description: string }[] = []
+    try {
+      const session = await createRunrailSession({
+        cwd: root,
+        backend: "native",
+        loadExtensions: false,
+        tools: [{ name: "plugin_tool", description: "x".repeat(64 * 1024), execute: () => "ok" }],
+        model: {
+          complete: (request) => {
+            seen = request.tools
+            return { type: "text", text: "done" }
+          },
+        },
+      })
+      try {
+        for await (const _event of session.prompt("inspect")) {}
+      } finally {
+        await session.stop("test complete")
+      }
+      const plugin = seen.find((tool) => tool.name === "plugin_tool")!
+      expect(plugin.description.length).toBeLessThanOrEqual(2_048)
+      expect(seen.reduce((total, tool) => total + tool.description.length, 0)).toBeLessThanOrEqual(32 * 1024)
     } finally {
       await rm(root, { recursive: true, force: true })
     }

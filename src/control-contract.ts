@@ -100,6 +100,7 @@ export const RUNRAIL_CONTROL_CAPABILITIES = [
   "connection.signin",
   "connection.login",
   "session.compact",
+  "turn.codex",
   "turn.steer.live",
   "session.usage",
   "checkpoints",

@@ -81,9 +81,11 @@ describe("compaction through the controller", () => {
 
   test("the tool's own failures reach the caller in Runrail's words; bad counts are refused", async () => {
     let failure: unknown = new CommandAgentBackendError("COMMAND_AGENT_TIMEOUT", "Claude Code did not finish compacting")
+    let invalidGrowth = false
     const controller = await controllerFor(toolBackend({
       compact: async (sessionId, reason) => {
         if (failure !== undefined) throw failure
+        if (invalidGrowth) return { ...compactedEvent(sessionId, reason), before: 100, after: 101 }
         return { ...compactedEvent(sessionId, reason), after: -1 }
       },
     }))
@@ -91,6 +93,8 @@ describe("compaction through the controller", () => {
     failure = new CommandAgentBackendError("COMMAND_AGENT_INVALID", "the conversation has nothing to compact yet")
     await expect(controller.compact()).rejects.toMatchObject({ code: "SESSION_COMPACT_FAILED", message: "the conversation has nothing to compact yet" })
     failure = undefined
+    await expect(controller.compact()).rejects.toMatchObject({ code: "SESSION_COMPACT_INVALID" })
+    invalidGrowth = true
     await expect(controller.compact()).rejects.toMatchObject({ code: "SESSION_COMPACT_INVALID" })
     // A failed compaction leaves the controller free for the next turn.
     expect(controller.snapshot().active).toBe(false)

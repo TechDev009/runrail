@@ -96,6 +96,7 @@ export class ContextResourceSet {
   private resources: readonly ContextResource[]
   private readonly policy: WorkspacePolicy
   private readonly sourceOptions: ContextResourceOptions
+  private cachedText: string | undefined
 
   constructor(policy: WorkspacePolicy, resources: readonly ContextResource[], options: ContextResourceOptions = {}) {
     this.policy = policy
@@ -138,9 +139,11 @@ export class ContextResourceSet {
   }
 
   text(): string {
-    return this.resources
+    if (this.cachedText !== undefined) return this.cachedText
+    this.cachedText = this.resources
       .map((resource) => `[${resource.kind}:${resource.id}]\n${resource.content}`)
       .join("\n\n")
+    return this.cachedText
   }
 
   getTemplate(id: string): string {
@@ -167,11 +170,12 @@ export class ContextResourceSet {
   async reload(): Promise<readonly ContextResource[]> {
     const refreshed = await createContextResourceSet(this.policy, this.sourceOptions)
     this.resources = refreshed.list()
+    this.cachedText = undefined
     return this.resources
   }
 
   async prepare(input: string | RunrailPromptInput): Promise<PreparedPrompt> {
-    const parsed = parsePromptInput(input)
+    const parsed = parseRunrailPromptInput(input)
     const references = findReferences(parsed.text)
     if (references.length > this.options.maxReferences)
       throw new ContextResourceError("CONTEXT_LIMIT", "too many @file references")
@@ -410,41 +414,48 @@ export function createContextAwareModelPort(
 /** Longest text a prompt may carry: one event's text, so the turn can show what was asked. */
 export const MAX_PROMPT_CHARS = 256 * 1024
 
-function parsePromptInput(value: string | RunrailPromptInput): RunrailPromptInput {
+/** Parse an untrusted prompt payload before it crosses a session or persistence boundary. */
+export function parseRunrailPromptInput(value: unknown): RunrailPromptInput {
   if (typeof value === "string") {
     if (value.length === 0 || value.length > MAX_PROMPT_CHARS)
       throw new ContextResourceError("CONTEXT_INVALID", "prompt text is invalid")
     return { text: value }
   }
-  if (value === null || typeof value !== "object" || Array.isArray(value))
+  if (!isRecord(value))
     throw new ContextResourceError("CONTEXT_INVALID", "prompt input is invalid")
-  if (typeof value.text !== "string" || value.text.length === 0 || value.text.length > MAX_PROMPT_CHARS)
+  const text = value.text
+  if (typeof text !== "string" || text.length === 0 || text.length > MAX_PROMPT_CHARS)
     throw new ContextResourceError("CONTEXT_INVALID", "prompt text is invalid")
   const attachments = value.attachments ?? []
   if (!Array.isArray(attachments) || attachments.length > 16)
     throw new ContextResourceError("CONTEXT_INVALID", "prompt attachments are invalid")
+  const parsedAttachments: PromptAttachment[] = []
   for (const attachment of attachments) {
-    if (
-      attachment === null ||
-      typeof attachment !== "object" ||
-      typeof attachment.path !== "string" ||
-      (attachment.kind !== "file" && attachment.kind !== "image") ||
-      (attachment.mediaType !== undefined && typeof attachment.mediaType !== "string")
-    )
+    if (!isRecord(attachment) || typeof attachment.path !== "string" || (attachment.kind !== "file" && attachment.kind !== "image") || (attachment.mediaType !== undefined && typeof attachment.mediaType !== "string"))
       throw new ContextResourceError("CONTEXT_INVALID", "prompt attachment is invalid")
+    parsedAttachments.push({ path: attachment.path, kind: attachment.kind, ...(attachment.mediaType === undefined ? {} : { mediaType: attachment.mediaType }) })
   }
   const parts = value.parts ?? []
   if (!Array.isArray(parts) || parts.length > 32)
     throw new ContextResourceError("CONTEXT_INVALID", "prompt content parts are invalid")
-  for (const part of parts) validatePartInput(part)
+  const parsedParts: RunrailContentPartInput[] = []
+  for (const part of parts) {
+    validatePartInput(part)
+    parsedParts.push(part)
+  }
   const skills: unknown = value.skills ?? []
   if (!Array.isArray(skills) || skills.length > MAX_INVOKED_SKILLS || !skills.every(isSkillId))
     throw new ContextResourceError("CONTEXT_INVALID", "prompt skills are invalid")
+  const parsedSkills: string[] = []
+  for (const skill of skills) {
+    if (!isSkillId(skill)) throw new ContextResourceError("CONTEXT_INVALID", "prompt skill is invalid")
+    parsedSkills.push(skill)
+  }
   return {
-    text: value.text,
-    attachments: Object.freeze([...attachments]),
-    parts: Object.freeze([...parts]),
-    ...(skills.length === 0 ? {} : { skills: Object.freeze([...skills]) }),
+    text,
+    attachments: Object.freeze(parsedAttachments),
+    parts: Object.freeze(parsedParts),
+    ...(parsedSkills.length === 0 ? {} : { skills: Object.freeze(parsedSkills) }),
   }
 }
 

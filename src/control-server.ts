@@ -4,7 +4,7 @@ import { homedir } from "node:os"
 import { isAbsolute, join, resolve } from "node:path"
 import { isIP } from "node:net"
 import { MCP_SERVER_NAME } from "./behavior/config.ts"
-import { RunrailControlError, RunrailSessionController, type RunrailControlInput, type RunrailRewindTarget, type RunrailToolConnectionRoute } from "./control.ts"
+import { parseCodexTurn, RunrailControlError, RunrailSessionController, type RunrailControlInput, type RunrailRewindTarget, type RunrailToolConnectionRoute } from "./control.ts"
 import { RunrailSessionError, type RunrailSessionOptions } from "./session.ts"
 import { MAX_PROMPT_CHARS } from "./context/resources.ts"
 import { THINKING_LEVELS, type ModelCapability, type ModelQuality, type ModelSelection, type ModelTier, type ThinkingLevel } from "./model/catalog.ts"
@@ -119,6 +119,7 @@ import {
 import { timed } from "./startup-timings.ts"
 
 const MAX_CONTROL_TRANSCRIPT_BYTES = 8 * 1024 * 1024
+const CONTROL_STOP_STEP_TIMEOUT_MS = 5_000
 type TerminalControlCapability = "terminal.describe" | "terminal.create" | "terminal.write" | "terminal.read" | "terminal.resize" | "terminal.close"
 
 export interface RunrailControlRpcServerOptions extends RunrailSessionOptions {
@@ -630,6 +631,7 @@ async function serveControl(
       "image.tools": imageService === undefined ? "configurable" : "available",
       "connection.login": process.platform === "win32" ? "unavailable" : "available",
       "session.compact": controller.session.canCompact ? "available" : "unavailable",
+      "turn.codex": controller.supportsCodexTurn ? "available" : "unavailable",
       "turn.steer.live": controller.session.canSteerLive ? "available" : "unavailable",
       checkpoints: controller.session.checkpoints === undefined ? "configurable" : "available",
       "session.rewind": controller.session.checkpoints === undefined || controller.session.transcriptStore?.truncate === undefined ? "configurable" : "available",
@@ -653,7 +655,7 @@ async function serveControl(
         // stream is silent for longer, and each call bounds its own work, so an authorized request is exempt.
         const header = request.headers.get("authorization")
         if (authorized(header, token) || (browserBridge !== undefined && authorized(header, browserBridge.endpointToken)) || (threadsBridge !== undefined && authorized(header, threadsBridge.endpointToken)) || (computerBridge !== undefined && authorized(header, computerBridge.endpointToken)) || (imageService !== undefined && authorized(header, imagesToken)) || (connectorsEndpoint !== undefined && authorized(header, connectorsToken))) server.timeout(request, 0)
-        return handleRequest(request, token, maxBodyBytes, controller, nativeRuntime, contract, options.pluginManager, options.connectorRegistry, options.agentCoordinator, options.terminalBridge, unavailableTerminalCapabilities, services)
+        return handleRequest(request, token, maxBodyBytes, controller, nativeRuntime, contract, options.pluginManager, options.connectorRegistry, options.agentCoordinator, options.terminalBridge, unavailableTerminalCapabilities, services, allowRemote)
       },
     })
   } catch (error) {
@@ -755,9 +757,13 @@ async function handleRequest(
   terminalBridge: RunrailTerminalBridge | undefined,
   unavailableTerminalCapabilities: ReadonlySet<TerminalControlCapability>,
   services: ControlServices,
+  allowRemote: boolean,
 ): Promise<Response> {
   const url = new URL(request.url)
   if (url.pathname === "/health" && request.method === "GET") {
+    if (allowRemote && !authorized(request.headers.get("authorization"), token)) {
+      return jsonResponse({ ok: true })
+    }
     return jsonResponse({
       ok: true,
       ...liveContract(contract, controller),
@@ -4648,6 +4654,9 @@ interface TurnAnswer {
 }
 
 async function answerTurn(method: "turn.enqueue" | "turn.steer", params: Record<string, unknown>, controller: RunrailSessionController, services: ControlServices): Promise<TurnAnswer> {
+  const codex = parseCodexTurn(params.codex)
+  if (params.codex !== undefined && (method !== "turn.enqueue" || !controller.supportsCodexTurn || codex === undefined))
+    throw new ControlRpcError("CONTROL_INVALID_INPUT", 400, "Codex turn settings are invalid or unavailable")
   const parsed = parseControlInput(params)
   // D14: the person's message carries the memories it recalls, whatever route reads it.
   const input = method === "turn.enqueue" && params.recall === true ? await withRecall(services.memory.open(), parsed) : parsed
@@ -4655,7 +4664,7 @@ async function answerTurn(method: "turn.enqueue" | "turn.steer", params: Record<
   const liveCursor = services.live.lastLiveSeq
   // Running turn only: an answer at once, and nothing queued when the turn cannot take it.
   if (liveOnly) return boundedTurnAnswer({ steered: await controller.steerLive(input), events: [], live: replayLiveFrames(services.live, liveCursor, MAX_TURN_LIVE_FRAMES) }, MAX_TURN_ANSWER_BYTES)
-  const events = method === "turn.enqueue" ? await controller.enqueue(input) : await controller.steer(input)
+  const events = method === "turn.enqueue" ? await controller.enqueue(input, undefined, codex) : await controller.steer(input)
   return boundedTurnAnswer({ events: events.map((event) => presentControlEvent(event, { root: controller.session.policy.root })), live: replayLiveFrames(services.live, liveCursor, MAX_TURN_LIVE_FRAMES) }, MAX_TURN_ANSWER_BYTES)
 }
 
@@ -4696,10 +4705,19 @@ function keptTurnAnswer(answer: TurnAnswer): TurnAnswer {
 async function settleAll(steps: readonly (() => unknown)[]): Promise<unknown[]> {
   const failures: unknown[] = []
   for (const step of steps) {
+    let timer: ReturnType<typeof setTimeout> | undefined
     try {
-      await step()
+      const work = Promise.resolve().then(step)
+      await Promise.race([
+        work,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error("control server: stop step timed out")), CONTROL_STOP_STEP_TIMEOUT_MS)
+        }),
+      ])
     } catch (error) {
       failures.push(error)
+    } finally {
+      clearTimeout(timer)
     }
   }
   return failures
@@ -4818,8 +4836,9 @@ function publicError(error: unknown): { readonly code: string; readonly message:
 function liveContract(contract: RunrailControlContract, controller: RunrailSessionController): RunrailControlContract {
   const compact: RunrailControlCapabilityStatus = controller.session.canCompact ? "available" : "unavailable"
   const steer: RunrailControlCapabilityStatus = controller.session.canSteerLive ? "available" : "unavailable"
-  if (contract.capabilityStatus["session.compact"] === compact && contract.capabilityStatus["turn.steer.live"] === steer) return contract
-  return Object.freeze({ ...contract, capabilityStatus: Object.freeze({ ...contract.capabilityStatus, "session.compact": compact, "turn.steer.live": steer }) })
+  const codex: RunrailControlCapabilityStatus = controller.supportsCodexTurn ? "available" : "unavailable"
+  if (contract.capabilityStatus["turn.codex"] === codex && contract.capabilityStatus["session.compact"] === compact && contract.capabilityStatus["turn.steer.live"] === steer) return contract
+  return Object.freeze({ ...contract, capabilityStatus: Object.freeze({ ...contract.capabilityStatus, "session.compact": compact, "turn.codex": codex, "turn.steer.live": steer }) })
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

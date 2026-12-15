@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { createProviderHttpClient, normalizeProviderEndpoint, ProviderError } from "../../src/index.ts"
+import { createProviderHttpClient, decodeSse, normalizeProviderEndpoint, ProviderError } from "../../src/index.ts"
 
 describe("provider HTTP transport", () => {
   test("returns a provider quota rejection without retrying it", async () => {
@@ -214,6 +214,41 @@ describe("provider HTTP transport", () => {
       const response = await client.stream({ path: "/x", method: "POST", body: "{}" })
       for await (const _chunk of response.body) break
       for (let attempt = 0; attempt < 50 && !cancelled; attempt += 1) await Bun.sleep(10)
+      expect(cancelled).toBe(true)
+    } finally {
+      await server.stop(true)
+    }
+  })
+
+  test("SSE keepalives do not prevent the event idle timeout", async () => {
+    let cancelled = false
+    const server = Bun.serve({
+      port: 0,
+      fetch: () => {
+        let timer: ReturnType<typeof setInterval> | undefined
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            const keepalive = () => controller.enqueue(new TextEncoder().encode(": keepalive\n\n"))
+            keepalive()
+            timer = setInterval(keepalive, 2)
+          },
+          cancel() {
+            cancelled = true
+            clearInterval(timer)
+          },
+        })
+        return new Response(stream, { headers: { "content-type": "text/event-stream" } })
+      },
+    })
+    try {
+      const client = createProviderHttpClient({ baseUrl: server.url.toString(), timeoutMs: 100, streamIdleTimeoutMs: 15, maxRetries: 0 })
+      const response = await client.stream({ path: "/events", method: "POST", body: "{}" })
+      const started = performance.now()
+      await expect((async () => {
+        for await (const _event of decodeSse(response.body, { idleTimeoutMs: client.limits.streamIdleTimeoutMs })) {}
+      })()).rejects.toMatchObject({ code: "PROVIDER_TIMEOUT" })
+      expect(performance.now() - started).toBeLessThan(100)
+      await Bun.sleep(10)
       expect(cancelled).toBe(true)
     } finally {
       await server.stop(true)

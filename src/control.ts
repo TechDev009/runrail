@@ -1,13 +1,16 @@
 import type { AgentBackend, AgentBackendInfo, AgentEvent } from "@nifrajs/agent-protocol"
 import { createDefaultBackendRegistry } from "./backend/defaults.ts"
-import type { ModelDescriptor, ModelSelection } from "./model/catalog.ts"
+import { CodexAppServerBackend } from "./backend/codex-app-server.ts"
+import { isThinkingLevel, type ThinkingLevel, type ModelDescriptor, type ModelSelection } from "./model/catalog.ts"
 import { createRunrailSession, RunrailSession, type ApprovalScope, type RunrailCompaction, type RunrailCompactionReason, type RunrailSessionOptions } from "./session.ts"
 import type { ApprovalAnswers, FollowUp } from "./harness/questions.ts"
-import { MAX_PROMPT_CHARS, type RunrailPromptInput } from "./context/resources.ts"
+import { MAX_PROMPT_CHARS, parseRunrailPromptInput, type RunrailPromptInput } from "./context/resources.ts"
 import type { ProviderModelOptions } from "./providers/types.ts"
+import { isHarnessModelId } from "./harness/launch.ts"
 import type { HarnessAccountOptions } from "./harness/account.ts"
 import { ConnectionSettingsError } from "./accounts/connection-settings.ts"
 import { join } from "node:path"
+import { randomUUID } from "node:crypto"
 import type { CheckpointRestore, TurnCheckpoint, TurnCheckpoints, VendorMark } from "./checkpoints/turns.ts"
 import type { TranscriptStore } from "./transcript/index.ts"
 import { SESSION_REWOUND } from "./conversation/index.ts"
@@ -61,12 +64,39 @@ export class RunrailControlError extends Error {
   }
 }
 
+interface CodexTurn {
+  readonly model?: string | null
+  readonly thinking?: ThinkingLevel
+}
+
+export function parseCodexTurn(value: unknown): CodexTurn | undefined {
+  if (!isRecord(value) || Object.keys(value).some((key) => key !== "model" && key !== "thinking")) return undefined
+  const { model, thinking } = value
+  if (model === undefined && thinking === undefined) return undefined
+  if (model !== undefined && model !== null && !isHarnessModelId(model)) return undefined
+  if (thinking !== undefined && !isThinkingLevel(thinking)) return undefined
+  return Object.freeze({ ...(model === undefined ? {} : { model }), ...(thinking === undefined ? {} : { thinking }) })
+}
+
 interface TurnJob {
+  readonly codex?: CodexTurn
+  readonly id: string
   readonly input: RunrailControlInput
   readonly signal?: AbortSignal
   readonly events: AgentEvent[]
   readonly resolve: (events: readonly AgentEvent[]) => void
   readonly reject: (error: unknown) => void
+}
+
+const QUEUED_TURN = "control.turn.queued"
+const STARTED_TURN = "control.turn.started"
+const SETTLED_TURN = "control.turn.settled"
+
+interface PersistedTurn {
+  readonly codex?: CodexTurn
+  readonly id: string
+  readonly input: RunrailPromptInput
+  readonly position: "front" | "back"
 }
 
 /** The tool connection a coding-tool backend runs as: its own folder or key, and its chosen models. */
@@ -88,6 +118,8 @@ export class RunrailSessionController {
   private readonly listeners = new Set<RunrailControlListener>()
   private readonly eventLog: AgentEvent[] = []
   private readonly idleWaiters = new Set<() => void>()
+  private readonly pendingJobs = new Set<TurnJob>()
+  private readonly cancelledBeforeAdmission = new Set<string>()
   private activeController: AbortController | undefined
   private activeJob: TurnJob | undefined
   private draining = false
@@ -106,7 +138,10 @@ export class RunrailSessionController {
   static async create(options: RunrailSessionOptions, route?: RunrailToolConnectionRoute): Promise<RunrailSessionController> {
     // The controller is the surface that resolves approvals, so they wait for it.
     const interactive = { ...options, pendingApprovals: options.pendingApprovals ?? true }
-    return new RunrailSessionController(await createRunrailSession(interactive), interactive, route)
+    const controller = new RunrailSessionController(await createRunrailSession(interactive), interactive, route)
+    await controller.restoreDurableQueue()
+    if (controller.queue.length > 0) void controller.drain()
+    return controller
   }
 
   snapshot(): RunrailControlSnapshot {
@@ -114,7 +149,7 @@ export class RunrailSessionController {
       sessionId: this.session.snapshot.id,
       backend: this.currentBackendName,
       active: this.activeController !== undefined,
-      queued: this.queue.length,
+      queued: this.queue.length + this.pendingJobs.size,
       ...(this.session.model === undefined ? {} : { model: this.session.model }),
       ...(this.toolRoute?.connectionId === undefined ? {} : { connectionId: this.toolRoute.connectionId }),
       ...(this.session.historyUnavailable ? { historyUnavailable: true as const } : {}),
@@ -143,13 +178,29 @@ export class RunrailSessionController {
     this.eventLog.splice(0)
   }
 
+  get supportsCodexTurn(): boolean {
+    return this.currentBackendName === "codex" && this.session.backend instanceof CodexAppServerBackend
+  }
+
+  private async configureCodex(turn: CodexTurn): Promise<void> {
+    const backend = this.session.backend
+    if (!(backend instanceof CodexAppServerBackend) || this.currentBackendName !== "codex") throw new RunrailControlError("CONTROL_INVALID_INPUT", "Codex settings unavailable")
+    const models = this.toolRoute?.models
+    const model = turn.model === null && models !== undefined ? models[0] : turn.model
+    if (typeof model === "string" && models !== undefined && !models.includes(model)) throw new ConnectionSettingsError("CONNECTION_MODEL_NOT_CHOSEN", "model is not one of the connection's models")
+    const id = this.session.snapshot.id
+    if (model === null) await backend.resetModel(id)
+    else if (model !== undefined) await backend.setModel(id, model)
+    if (turn.thinking !== undefined) await backend.setThinking(id, turn.thinking)
+  }
+
   /** A `signal` that aborts takes the turn out of the queue, or cancels it once it runs. */
-  enqueue(input: RunrailControlInput, signal?: AbortSignal): Promise<readonly AgentEvent[]> {
+  enqueue(input: RunrailControlInput, signal?: AbortSignal, codex?: CodexTurn): Promise<readonly AgentEvent[]> {
     if (this.closed) return Promise.reject(new Error("runrail control: controller is closed"))
     if (this.switching) return Promise.reject(new Error("runrail control: the session is being replaced"))
     if (typeof input === "string" && (input.length === 0 || input.length > MAX_PROMPT_CHARS))
       return Promise.reject(new Error("runrail control: message is invalid"))
-    return this.queueTurn(input, "back", signal)
+    return this.queueTurn(input, "back", signal, codex)
   }
 
   /**
@@ -165,13 +216,21 @@ export class RunrailSessionController {
     return await this.queueTurn(input, "front", signal)
   }
 
-  private queueTurn(input: RunrailControlInput, at: "front" | "back", signal: AbortSignal | undefined): Promise<readonly AgentEvent[]> {
+  private queueTurn(input: RunrailControlInput, at: "front" | "back", signal: AbortSignal | undefined, codex?: CodexTurn): Promise<readonly AgentEvent[]> {
     if (signal?.aborted === true) return Promise.reject(new Error("runrail control: the turn was cancelled"))
     return new Promise<readonly AgentEvent[]>((resolve, reject) => {
+      const id = `turn-${randomUUID()}`
+      let admitted = false
       const onAbort = (): void => {
+        if (!admitted) {
+          this.cancelledBeforeAdmission.add(id)
+          reject(new Error("runrail control: the turn was cancelled"))
+          return
+        }
         const index = this.queue.indexOf(job)
         if (index >= 0) {
           this.queue.splice(index, 1)
+          void this.persistSettled(job, "cancelled")
           job.reject(new Error("runrail control: the turn was cancelled"))
           this.resolveIdleIfReady()
         } else if (this.activeJob === job) {
@@ -179,6 +238,8 @@ export class RunrailSessionController {
         }
       }
       const job: TurnJob = {
+        ...(codex === undefined ? {} : { codex }),
+        id,
         input,
         ...(signal === undefined ? {} : { signal }),
         events: [],
@@ -191,10 +252,29 @@ export class RunrailSessionController {
           reject(error)
         },
       }
+      this.pendingJobs.add(job)
       signal?.addEventListener("abort", onAbort, { once: true })
-      if (at === "front") this.queue.unshift(job)
-      else this.queue.push(job)
-      void this.drain()
+      void (async () => {
+        try {
+          await this.persistQueued(job, at)
+          this.pendingJobs.delete(job)
+          if (this.cancelledBeforeAdmission.delete(id) || signal?.aborted === true || this.closed) {
+            await this.persistSettled(job, "cancelled")
+            job.reject(new Error("runrail control: the turn was cancelled"))
+            this.resolveIdleIfReady()
+            return
+          }
+          admitted = true
+          if (at === "front") this.queue.unshift(job)
+          else this.queue.push(job)
+          void this.drain()
+        } catch (error) {
+          this.pendingJobs.delete(job)
+          this.cancelledBeforeAdmission.delete(id)
+          job.reject(error)
+          this.resolveIdleIfReady()
+        }
+      })()
     })
   }
 
@@ -217,8 +297,15 @@ export class RunrailSessionController {
   cancel(reason = "cancelled", clearQueued = false): void {
     this.activeController?.abort(reason)
     if (!clearQueued) return
+    for (const job of this.pendingJobs) {
+      this.cancelledBeforeAdmission.add(job.id)
+      job.reject(new Error(`runrail control: ${reason}`))
+    }
     const queued = this.queue.splice(0)
-    for (const job of queued) job.reject(new Error(`runrail control: ${reason}`))
+    for (const job of queued) {
+      void this.persistSettled(job, "cancelled")
+      job.reject(new Error(`runrail control: ${reason}`))
+    }
     this.resolveIdleIfReady()
   }
 
@@ -228,7 +315,7 @@ export class RunrailSessionController {
    */
   async compact(reason: RunrailCompactionReason = "manual"): Promise<Omit<RunrailCompaction, "event">> {
     if (this.closed) throw new Error("runrail control: controller is closed")
-    if (this.draining || this.activeController !== undefined || this.queue.length > 0)
+    if (this.draining || this.activeController !== undefined || this.queue.length > 0 || this.pendingJobs.size > 0)
       throw new RunrailControlError("CONTROL_SESSION_BUSY", "cannot compact while a turn is running or queued")
     this.draining = true
     this.activeController = new AbortController()
@@ -245,7 +332,7 @@ export class RunrailSessionController {
   }
 
   whenIdle(): Promise<void> {
-    if (!this.draining && this.activeController === undefined && this.queue.length === 0) return Promise.resolve()
+    if (!this.draining && this.activeController === undefined && this.queue.length === 0 && this.pendingJobs.size === 0) return Promise.resolve()
     return new Promise<void>((resolve) => this.idleWaiters.add(resolve))
   }
 
@@ -324,7 +411,7 @@ export class RunrailSessionController {
 
   async switchProvider(provider: ProviderModelOptions): Promise<RunrailControlSnapshot> {
     if (this.sessionOptions === undefined) throw new Error("runrail control: provider switching requires factory options")
-    if (this.switching || this.activeController !== undefined || this.draining || this.queue.length > 0) throw new Error("runrail control: provider switch requires an idle controller")
+    if (this.switching || this.activeController !== undefined || this.draining || this.queue.length > 0 || this.pendingJobs.size > 0) throw new Error("runrail control: provider switch requires an idle controller")
     const nextOptions: RunrailSessionOptions = {
       ...this.sessionOptions,
       backend: "native",
@@ -362,7 +449,7 @@ export class RunrailSessionController {
 
   async refreshSession(): Promise<RunrailControlSnapshot> {
     if (this.sessionOptions === undefined) throw new Error("runrail control: session refresh requires factory options")
-    if (this.switching || this.activeController !== undefined || this.draining || this.queue.length > 0)
+    if (this.switching || this.activeController !== undefined || this.draining || this.queue.length > 0 || this.pendingJobs.size > 0)
       throw new Error("runrail control: session refresh requires an idle controller")
     // Pi extension contributions are captured when the native model host is built;
     // reload them before recreating the session so newly registered tools are visible.
@@ -384,7 +471,7 @@ export class RunrailSessionController {
    */
   async rewind(target: RunrailRewindTarget, paths: readonly string[]): Promise<RunrailRewindResult> {
     if (this.sessionOptions === undefined) throw new Error("runrail control: rewinding requires factory options")
-    if (this.switching || this.activeController !== undefined || this.draining || this.queue.length > 0) throw new Error("runrail control: rewinding requires an idle controller")
+    if (this.switching || this.activeController !== undefined || this.draining || this.queue.length > 0 || this.pendingJobs.size > 0) throw new Error("runrail control: rewinding requires an idle controller")
     const session = this.session
     const checkpoints = session.checkpoints
     const transcript = session.transcriptStore
@@ -437,7 +524,7 @@ export class RunrailSessionController {
     if (this.sessionOptions === undefined) throw new Error("runrail control: backend switching requires factory options")
     if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/.test(backend))
       throw new Error("runrail control: backend is invalid")
-    if (this.switching || this.activeController !== undefined || this.draining || this.queue.length > 0)
+    if (this.switching || this.activeController !== undefined || this.draining || this.queue.length > 0 || this.pendingJobs.size > 0)
       throw new Error("runrail control: backend switch requires an idle controller")
     const previousRoute = this.toolRoute
     const previous = this.optionsForBackend(this.currentBackendName)
@@ -505,7 +592,15 @@ export class RunrailSessionController {
         const controller = new AbortController()
         this.activeController = controller
         this.activeJob = job
+        let started = false
+        let settlement: "completed" | "failed" | "cancelled" = "completed"
+        let turnFailed = false
+        let failure: unknown
+        let result: readonly AgentEvent[] | undefined
         try {
+          await this.persistStarted(job)
+          started = true
+          if (job.codex !== undefined) await this.configureCodex(job.codex)
           let completed = false
           let failed = false
           let repairs = 0
@@ -520,20 +615,92 @@ export class RunrailSessionController {
           }
           this.session.metrics?.recordRun(completed && !failed, repairs)
           if (typeof this.session.saveMetrics === "function") await this.session.saveMetrics()
-          job.resolve(Object.freeze(job.events.slice(-MAX_TURN_EVENTS)))
+          result = Object.freeze(job.events.slice(-MAX_TURN_EVENTS))
         } catch (error) {
-          job.reject(error)
+          settlement = controller.signal.aborted ? "cancelled" : "failed"
+          turnFailed = true
+          failure = error
         } finally {
+          if (started) {
+            await this.persistSettled(job, settlement).catch((error: unknown) => {
+              if (!turnFailed) {
+                turnFailed = true
+                failure = error
+              }
+            })
+          }
           this.activeController = undefined
           this.activeJob = undefined
           // Guidance that came after the model's last step runs next, ahead of anything queued.
           const late = typeof this.session.takeUndeliveredSteers === "function" ? this.session.takeUndeliveredSteers() : []
-          for (const text of [...late].reverse()) this.queue.unshift({ input: text, events: [], resolve: () => undefined, reject: () => undefined })
+          for (const text of [...late].reverse()) {
+            const lateJob: TurnJob = { id: `turn-${randomUUID()}`, input: text, events: [], resolve: () => undefined, reject: () => undefined }
+            await this.persistQueued(lateJob, "front").catch(() => undefined)
+            this.queue.unshift(lateJob)
+          }
         }
+        if (turnFailed) job.reject(failure)
+        else if (result !== undefined) job.resolve(result)
+        else job.reject(new Error("runrail control: turn produced no result"))
       }
     } finally {
       this.draining = false
       this.resolveIdleIfReady()
+    }
+  }
+
+  private async persistQueued(job: TurnJob, position: "front" | "back"): Promise<void> {
+    const store = this.session.transcriptStore
+    if (store === undefined) return
+    let input: RunrailPromptInput
+    try {
+      input = parseRunrailPromptInput(job.input)
+    } catch {
+      throw new RunrailControlError("CONTROL_QUEUE_INVALID", "queued turn input is invalid")
+    }
+    await store.append(this.session.snapshot.id, { kind: QUEUED_TURN, payload: { id: job.id, input, position, ...(job.codex === undefined ? {} : { codex: job.codex }) } })
+  }
+
+  private async persistStarted(job: TurnJob): Promise<void> {
+    await this.session.transcriptStore?.append(this.session.snapshot.id, { kind: STARTED_TURN, payload: { id: job.id } })
+  }
+
+  private async persistSettled(job: TurnJob, status: "completed" | "failed" | "cancelled" | "interrupted"): Promise<void> {
+    await this.session.transcriptStore?.append(this.session.snapshot.id, { kind: SETTLED_TURN, payload: { id: job.id, status } })
+  }
+
+  private async restoreDurableQueue(): Promise<void> {
+    const store = this.session.transcriptStore
+    if (store === undefined) return
+    const pending = new Map<string, { readonly turn: PersistedTurn; readonly seq: number }>()
+    const started = new Set<string>()
+    await store.replay(this.session.snapshot.id, (record) => {
+      if (record.kind === QUEUED_TURN) {
+        const turn = parsePersistedTurn(record.payload)
+        if (turn === undefined) throw new RunrailControlError("CONTROL_QUEUE_INVALID", "durable queue record is invalid")
+        pending.set(turn.id, { turn, seq: record.seq })
+      } else if (record.kind === STARTED_TURN) {
+        const id = parseQueueId(record.payload)
+        if (id === undefined) throw new RunrailControlError("CONTROL_QUEUE_INVALID", "durable queue start record is invalid")
+        started.add(id)
+      } else if (record.kind === SETTLED_TURN) {
+        const id = parseQueueId(record.payload)
+        if (id === undefined) throw new RunrailControlError("CONTROL_QUEUE_INVALID", "durable queue settlement record is invalid")
+        pending.delete(id)
+        started.delete(id)
+      }
+    })
+    for (const id of started) {
+      const entry = pending.get(id)
+      if (entry === undefined) continue
+      await this.persistSettled({ id, input: entry.turn.input, events: [], resolve: () => undefined, reject: () => undefined }, "interrupted")
+      pending.delete(id)
+    }
+    const restored = [...pending.values()].sort((left, right) => left.seq - right.seq)
+    for (const { turn } of restored) {
+      const job: TurnJob = { id: turn.id, input: turn.input, ...(turn.codex === undefined ? {} : { codex: turn.codex }), events: [], resolve: () => undefined, reject: () => undefined }
+      if (turn.position === "front") this.queue.unshift(job)
+      else this.queue.push(job)
     }
   }
 
@@ -550,7 +717,7 @@ export class RunrailSessionController {
   }
 
   private resolveIdleIfReady(): void {
-    if (this.draining || this.activeController !== undefined || this.queue.length > 0) return
+    if (this.draining || this.activeController !== undefined || this.queue.length > 0 || this.pendingJobs.size > 0) return
     const waiters = [...this.idleWaiters]
     this.idleWaiters.clear()
     for (const resolve of waiters) resolve()
@@ -559,6 +726,25 @@ export class RunrailSessionController {
 
 export async function createRunrailSessionController(options: RunrailSessionOptions): Promise<RunrailSessionController> {
   return RunrailSessionController.create(options)
+}
+
+function parsePersistedTurn(value: unknown): PersistedTurn | undefined {
+  if (!isRecord(value) || typeof value.id !== "string" || !/^turn-[A-Za-z0-9-]{1,127}$/.test(value.id) || (value.position !== "front" && value.position !== "back")) return undefined
+  try {
+    const codex = parseCodexTurn(value.codex)
+    if (value.codex !== undefined && codex === undefined) return undefined
+    return Object.freeze({ id: value.id, input: parseRunrailPromptInput(value.input), position: value.position, ...(codex === undefined ? {} : { codex }) })
+  } catch {
+    return undefined
+  }
+}
+
+function parseQueueId(value: unknown): string | undefined {
+  return isRecord(value) && typeof value.id === "string" && /^turn-[A-Za-z0-9-]{1,127}$/.test(value.id) ? value.id : undefined
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
 }
 
 /**

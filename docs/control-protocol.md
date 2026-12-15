@@ -164,6 +164,12 @@ Important control method families include:
   16 KiB, with no live frames and the rest counted in `omittedEvents` and
   `omittedLive`, so the turn's outcome is still there. A key whose first call
   failed may be used again.
+- When `turn.codex` is available, `turn.enqueue` accepts a `codex` object
+  alongside `message`, for example `{"model":"gpt-5","thinking":"high"}`.
+  Each turn applies its settings when it reaches the front of the queue.
+  Omit a field to keep its current setting. Set `model` to `null` to use the
+  connection's first allowed model or Codex's default. Model restrictions
+  on the current connection still apply.
 - `approval.resolve` with `approvalId`, `approved`, optional `reason`, and
   optional `scope` (`once`, the default, or `session`; capability
   `approval.scope`). `session` also covers the rest of the session on a route

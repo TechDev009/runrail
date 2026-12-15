@@ -208,28 +208,38 @@ function rootPolicy(root: string): RootPolicy {
       assertPositiveBound(maxFileBytes, 1, DEFAULT_MAX_FILE_BYTES, "maxFileBytes")
       const entries = await walk(input, (path, type) => type === "file", 16, MAX_SEARCH_FILES, (name) => !GENERATED_FOLDERS.has(name.toLowerCase()), report)
       const matches: WorkspaceSearchMatch[] = []
-      for (const entry of entries) {
-        if (entry.type !== "file") continue
-        if ((entry.bytes ?? 0) > maxFileBytes) {
-          if (report !== undefined) report.skipped += 1
-          continue
-        }
-        let content: string
-        try {
-          content = await policy.read(entry.path, maxFileBytes)
-        } catch {
-          if (report !== undefined) report.skipped += 1
-          continue
-        }
-        if (content.includes("\0")) continue
-        const lines = content.split(/\r?\n/)
-        for (let index = 0; index < lines.length; index += 1) {
-          const line = lines[index] as string
-          if (!line.includes(query)) continue
-          matches.push({ path: entry.path, line: index + 1, text: line.slice(0, 1_024) })
-          if (matches.length >= maxResults) {
-            if (report !== undefined) report.truncated = true
-            return Object.freeze(matches)
+      const CONCURRENCY = 24
+      for (let offset = 0; offset < entries.length; offset += CONCURRENCY) {
+        const batch = entries.slice(offset, offset + CONCURRENCY)
+        const contents = await Promise.all(
+          batch.map(async (entry): Promise<string | "skip" | "ignore"> => {
+            if (entry.type !== "file") return "ignore"
+            if ((entry.bytes ?? 0) > maxFileBytes) return "skip"
+            try {
+              return await policy.read(entry.path, maxFileBytes)
+            } catch {
+              return "skip"
+            }
+          }),
+        )
+        for (let i = 0; i < batch.length; i += 1) {
+          const entry = batch[i]!
+          const content = contents[i]!
+          if (content === "ignore") continue
+          if (content === "skip") {
+            if (report !== undefined) report.skipped += 1
+            continue
+          }
+          if (content.includes("\0")) continue
+          const lines = content.split(/\r?\n/)
+          for (let index = 0; index < lines.length; index += 1) {
+            const line = lines[index] as string
+            if (!line.includes(query)) continue
+            matches.push({ path: entry.path, line: index + 1, text: line.slice(0, 1_024) })
+            if (matches.length >= maxResults) {
+              if (report !== undefined) report.truncated = true
+              return Object.freeze(matches)
+            }
           }
         }
       }

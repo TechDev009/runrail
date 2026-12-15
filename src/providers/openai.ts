@@ -7,7 +7,7 @@ import { decodeSse, type SseEvent } from "./sse.ts"
 import { resolveProviderTarget, type ProviderTarget } from "./presets.ts"
 import type { ProviderContentModelPort, ProviderModelAdapter, ProviderModelOptions, ProviderModelPort, ProviderModelUsage, ProviderNotice, ProviderProtocol, ProviderQuirks } from "./types.ts"
 import type { RunrailContentModelRequest, RunrailContentPart } from "../model/content.ts"
-import { toolInputSchema } from "../tools/schemas.ts"
+import { modelToolDescriptions, toolInputSchema } from "../tools/schemas.ts"
 import { ConversationWindow, SHORTENED_TOOL_RESULT, ToolCallMemory, conversationChars, restoredToolCall, shortenText, shortenToolInput, toolResultText, type ConversationEntry } from "./tool-history.ts"
 
 export interface OpenAIModelAdapterOptions extends ProviderModelOptions {
@@ -66,6 +66,7 @@ function createPort(options: OpenAIModelPortOptions, learned: OpenAILearned): Pr
     allowInsecureRemote: options.allowInsecureRemote,
     allowedHosts: options.allowedHosts,
     timeoutMs: options.timeoutMs,
+    streamIdleTimeoutMs: options.streamIdleTimeoutMs,
     maxRequestBytes: options.maxRequestBytes,
     maxResponseBytes: options.maxResponseBytes,
     maxStreamBytes: options.maxStreamBytes,
@@ -236,7 +237,7 @@ async function* completeOpenAI(
   // Chat ends with a finish reason or [DONE], Responses with response.completed.
   let finished = false
   const reasoningItems: ReasoningItem[] = []
-  for await (const event of decodeSse(response.body, { maxStreamBytes: client.limits.maxStreamBytes, maxEvents: client.limits.maxEvents, signal: request.signal })) {
+  for await (const event of decodeSse(response.body, { maxStreamBytes: client.limits.maxStreamBytes, maxEvents: client.limits.maxEvents, idleTimeoutMs: client.limits.streamIdleTimeoutMs, signal: request.signal })) {
     if (event.done) {
       finished = true
       break
@@ -377,7 +378,8 @@ function buildChatBody(options: OpenAIModelPortOptions, request: RunrailContentM
     if (call === undefined) messages.push({ role: "user", content: toolResultText(name, message.text) })
     else messages.push({ role: "assistant", content: call.text.length > 0 ? call.text : null, ...(replay ? { reasoning_content: call.reasoning } : {}), tool_calls: [{ id: call.id, type: "function", function: { name, arguments: call.arguments } }] }, { role: "tool", tool_call_id: call.id, content: message.text })
   }
-  const tools = request.tools.map((tool) => ({ type: "function", function: { name: tool.name, description: tool.description, parameters: toolInputSchema(tool.name) } }))
+  const descriptions = modelToolDescriptions(request.tools.map((tool) => tool.description))
+  const tools = request.tools.map((tool, index) => ({ type: "function", function: { name: tool.name, description: descriptions[index], parameters: toolInputSchema(tool.name) } }))
   return {
     model: options.model,
     messages,
@@ -422,7 +424,8 @@ function buildResponsesBody(options: OpenAIModelPortOptions, request: RunrailCon
     }
   }
   const system = typeof request.system === "string" && request.system.length > 0 ? request.system : undefined
-  const tools = request.tools.map((tool) => ({ type: "function", name: tool.name, description: tool.description, parameters: toolInputSchema(tool.name) }))
+  const descriptions = modelToolDescriptions(request.tools.map((tool) => tool.description))
+  const tools = request.tools.map((tool, index) => ({ type: "function", name: tool.name, description: descriptions[index], parameters: toolInputSchema(tool.name) }))
   // `store: false`: the conversation lives in Runrail's journal, not on the provider's side, and
   // sign-in based endpoints refuse stored responses.
   return { model: options.model, ...(system === undefined ? {} : { instructions: system }), input, stream: true, store: false, ...(attempt.include ? { include: ["reasoning.encrypted_content"] } : {}), ...(tools.length === 0 ? {} : { tools, ...(attempt.parallel ? { parallel_tool_calls: false } : {}) }), ...(options.maxOutputTokens === undefined ? {} : { max_output_tokens: options.maxOutputTokens }), ...(attempt.thinking ? thinkingFields(options, quirks) : {}) }

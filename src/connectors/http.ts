@@ -1,5 +1,5 @@
 import { isIP } from "node:net"
-import { fetchCheckingRedirects, RedirectRefusedError, sameOrigin } from "../net/redirect.ts"
+import { fetchCheckingRedirects, isPrivateHost, RedirectRefusedError, sameOrigin } from "../net/redirect.ts"
 import { ConnectorError, type ConnectorAction, type ConnectorDefinition, type ConnectorDescriptor } from "./registry.ts"
 
 export type ConnectorCredentialReference =
@@ -304,6 +304,8 @@ function normalizeEndpoint(input: string, allowRemote: boolean, allowInsecureRem
   if (allowInsecureRemote && !allowRemote && !loopback) throw new ConnectorError("CONNECTOR_INVALID", "insecure remote connector endpoints require remote opt-in")
   if (allowedHosts !== undefined) {
     if (!Array.isArray(allowedHosts) || allowedHosts.length > 64 || allowedHosts.some((host) => typeof host !== "string" || host.length === 0 || host.length > 256) || !allowedHosts.includes(endpoint.hostname)) throw new ConnectorError("CONNECTOR_INVALID", "connector endpoint host is not allowlisted")
+  } else if (!loopback && isPrivateHost(endpoint.hostname)) {
+    throw new ConnectorError("CONNECTOR_INVALID", "connector endpoint cannot target private or link-local hosts without an explicit allowlist")
   }
   return endpoint
 }
