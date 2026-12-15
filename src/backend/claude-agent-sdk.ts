@@ -259,12 +259,12 @@ const SDK_PERMISSION_MODE: Readonly<Record<HarnessPermissionMode, SdkPermissionM
 export const CLAUDE_AGENT_SDK = Object.freeze({
   package: SDK_PACKAGE,
   /** Kept equal to package.json's peer range by a test. */
-  range: "^0.3.288",
+  range: "^0.3.347",
   /**
    * The version `runrail sdk install` downloads, with npm's integrity for it
    * (`npm view @anthropic-ai/claude-agent-sdk@<version> dist.integrity`). A test keeps it in `range`.
    */
-  pinned: Object.freeze({ version: "0.3.288", integrity: "sha512-W0axvKSBKC8E1rMvriV8NVMFfNv8uwN3HnJxUiFLJOQcJLp1MDp0SoAugkAKTn3WLx3JnqCxxME6bGvfNJzJoA==" }),
+  pinned: Object.freeze({ version: "0.3.347", integrity: "sha512-EaFgkFe2yIOnDzmDGwBe0CCRvssdMRg2z674/R1H/iHED3yjXQ16rnIR3IX/ReyhRnIGTzHWkJDdwweiuuIAAw==" }),
   npmUrl: "https://www.npmjs.com/package/@anthropic-ai/claude-agent-sdk",
   termsUrl: "https://code.claude.com/docs/en/legal-and-compliance",
 })

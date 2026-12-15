@@ -1516,8 +1516,8 @@ describe("Claude Agent SDK backend", () => {
     let downloaded = false
     let installs = 0
     registerClaudeAgentSdkLoader(async () => (downloaded ? sdk : undefined))
-    registerClaudeAgentSdkInstaller({ version: "0.3.288", installed: () => downloaded, install: async () => { installs += 1; downloaded = true } })
-    expect(claudeAgentSdkStatus()).toMatchObject({ ready: false, source: "installable", package: "@anthropic-ai/claude-agent-sdk", version: "0.3.288", npmUrl: CLAUDE_AGENT_SDK.npmUrl, termsUrl: CLAUDE_AGENT_SDK.termsUrl })
+    registerClaudeAgentSdkInstaller({ version: "0.3.347", installed: () => downloaded, install: async () => { installs += 1; downloaded = true } })
+    expect(claudeAgentSdkStatus()).toMatchObject({ ready: false, source: "installable", package: "@anthropic-ai/claude-agent-sdk", version: "0.3.347", npmUrl: CLAUDE_AGENT_SDK.npmUrl, termsUrl: CLAUDE_AGENT_SDK.termsUrl })
     expect(await loadClaudeAgentSdk()).toBeUndefined()
     expect(installs).toBe(0)
     expect(await installClaudeAgentSdk()).toMatchObject({ ready: true, source: "downloaded" })

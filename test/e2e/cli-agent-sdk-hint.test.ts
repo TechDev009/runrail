@@ -35,11 +35,11 @@ test("a Claude Code run without the SDK says it cannot ask before tools, with th
 
 test("runrail sdk reports where it would download the SDK, and never downloads when no one can say yes", async () => {
   const status = await runCli(["sdk", "status", "--json"])
-  expect(JSON.parse(status.stdout)).toMatchObject({ ready: false, source: "installable", version: "0.3.288", downloadCommand: "runrail sdk install", directory: join(cwd, "agent-sdk") })
+  expect(JSON.parse(status.stdout)).toMatchObject({ ready: false, source: "installable", version: "0.3.347", downloadCommand: "runrail sdk install", directory: join(cwd, "agent-sdk") })
   const child = Bun.spawn([process.execPath, resolve(import.meta.dir, "../../src/cli.ts"), "sdk", "install"], { stdin: "ignore", stdout: "pipe", stderr: "pipe", env: { ...process.env, RUNRAIL_AGENT_SDK_DIR: join(cwd, "agent-sdk") } })
   const [stderr, code] = await Promise.all([new Response(child.stderr).text(), child.exited])
   expect(code).toBe(2)
-  expect(stderr).toContain("Runrail can download the Claude Agent SDK 0.3.288 from npm into")
+  expect(stderr).toContain("Runrail can download the Claude Agent SDK 0.3.347 from npm into")
   expect(stderr).toContain("runrail sdk install --yes")
   expect(await Bun.file(join(cwd, "agent-sdk")).exists()).toBe(false)
 })

@@ -7,7 +7,7 @@ afterEach(() => registerClaudeAgentSdkInstaller(undefined))
 function installer(fails = false): { downloads: number } {
   const state = { downloads: 0 }
   registerClaudeAgentSdkInstaller({
-    version: "0.3.288",
+    version: "0.3.347",
     command: "runrail sdk install",
     installed: () => state.downloads > 0,
     install: async () => {
@@ -43,7 +43,7 @@ test("install says what it downloads and from where, and downloads only after a 
   expect(await runSdkCli({ action: "install", yes: false, json: false }, declined, "/home/me/.runrail/agent-sdk")).toBe(1)
   expect(state.downloads).toBe(0)
   expect(declined.asked).toEqual(["Download it?"])
-  expect(declined.lines.join("\n")).toContain("Claude Agent SDK 0.3.288 from npm into /home/me/.runrail/agent-sdk")
+  expect(declined.lines.join("\n")).toContain("Claude Agent SDK 0.3.347 from npm into /home/me/.runrail/agent-sdk")
   expect(declined.lines.join("\n")).toContain("Anthropic's terms: https://code.claude.com/docs/en/legal-and-compliance")
 
   const nobody = io()
@@ -54,7 +54,7 @@ test("install says what it downloads and from where, and downloads only after a 
   const accepted = io(true)
   expect(await runSdkCli({ action: "install", yes: false, json: false }, accepted, "/x")).toBe(0)
   expect(state.downloads).toBe(1)
-  expect(accepted.lines.at(-1)).toBe("Downloaded the Claude Agent SDK 0.3.288. Claude Code now asks before each tool.")
+  expect(accepted.lines.at(-1)).toBe("Downloaded the Claude Agent SDK 0.3.347. Claude Code now asks before each tool.")
 
   const again = io()
   expect(await runSdkCli({ action: "install", yes: false, json: false }, again, "/x")).toBe(0)
@@ -73,7 +73,7 @@ test("status names the folder and the command, and an engine without an installe
   installer()
   const json = io()
   await runSdkCli({ action: "status", yes: false, json: true }, json, "/x")
-  expect(JSON.parse(json.lines[0] ?? "{}")).toMatchObject({ ready: false, source: "installable", version: "0.3.288", downloadCommand: "runrail sdk install", directory: "/x" })
+  expect(JSON.parse(json.lines[0] ?? "{}")).toMatchObject({ ready: false, source: "installable", version: "0.3.347", downloadCommand: "runrail sdk install", directory: "/x" })
   registerClaudeAgentSdkInstaller(undefined)
   const plain = io()
   await runSdkCli({ action: "status", yes: false, json: false }, plain, "/x")
