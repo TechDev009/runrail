@@ -238,8 +238,29 @@ export async function runCodeMode(options: CodeModeRunOptions): Promise<CodeMode
     }
   }
 
+  let stderrSnippet = ""
+  const readStderr = async (): Promise<void> => {
+    const reader = child.stderr.getReader()
+    const decoder = new TextDecoder()
+    const MAX_STDERR_BYTES = 4096
+    let collected = 0
+    try {
+      for (;;) {
+        const { done, value } = await reader.read()
+        if (done) break
+        if (collected < MAX_STDERR_BYTES) {
+          const slice = value.subarray(0, MAX_STDERR_BYTES - collected)
+          stderrSnippet += decoder.decode(slice, { stream: true })
+          collected += slice.byteLength
+        }
+      }
+    } finally {
+      reader.releaseLock()
+    }
+  }
+
   try {
-    await Promise.all([readStdout(), child.exited])
+    await Promise.all([readStdout(), readStderr(), child.exited])
   } finally {
     clearTimeout(timer)
     options.signal?.removeEventListener("abort", onAbort)
@@ -290,6 +311,7 @@ export async function runCodeMode(options: CodeModeRunOptions): Promise<CodeMode
   }
 
   if (doneFrame === undefined) {
+    const detail = stderrSnippet.trim().slice(0, 300)
     return {
       ok: false,
       logs: Object.freeze([]),
@@ -299,12 +321,16 @@ export async function runCodeMode(options: CodeModeRunOptions): Promise<CodeMode
       timedOut: false,
       truncated: false,
       errorCode: "CODEMODE_RUNTIME_ERROR",
-      error: "Code-Mode worker terminated without a result",
+      error: detail.length > 0 ? `Code-Mode worker terminated without a result: ${detail}` : "Code-Mode worker terminated without a result",
     }
   }
 
-  const serializedResult = doneFrame.result === undefined ? "" : JSON.stringify(doneFrame.result)
-  if (Buffer.byteLength(serializedResult, "utf8") > maxPayloadBytes) {
+  const serializedPayload = JSON.stringify({
+    result: doneFrame.result ?? null,
+    logs: doneFrame.logs ?? [],
+    proposals,
+  })
+  if (Buffer.byteLength(serializedPayload, "utf8") > maxPayloadBytes) {
     return {
       ok: false,
       logs: Object.freeze(doneFrame.logs ?? []),
@@ -315,7 +341,7 @@ export async function runCodeMode(options: CodeModeRunOptions): Promise<CodeMode
       timedOut: false,
       truncated: true,
       errorCode: "CODEMODE_PAYLOAD_LIMIT",
-      error: `Code-Mode return value exceeded ${maxPayloadBytes} byte payload cap`,
+      error: `Code-Mode output exceeded ${maxPayloadBytes} byte payload cap`,
     }
   }
 

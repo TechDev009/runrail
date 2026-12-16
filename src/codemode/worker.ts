@@ -30,6 +30,7 @@ const rawExit = process.exit.bind(process)
 const rawMemoryUsage = process.memoryUsage.bind(process)
 const stdinReader = Bun.stdin.stream().getReader()
 const textDecoder = new TextDecoder()
+const textEncoder = new TextEncoder()
 const transpiler = new Bun.Transpiler({ loader: "ts" })
 
 function sendFrame(frame: unknown): void {
@@ -126,6 +127,14 @@ function buildSdk(maxMemoryMb: number) {
 }
 
 function lockdownGlobals(): void {
+  // Capture function prototypes BEFORE removing globalThis.Function
+  const fnProtos: object[] = [
+    Function.prototype,
+    Object.getPrototypeOf(async function () {}),
+    Object.getPrototypeOf(function* () {}),
+    Object.getPrototypeOf(async function* () {}),
+  ]
+
   const blockedGlobals = [
     "Bun",
     "fetch",
@@ -139,6 +148,9 @@ function lockdownGlobals(): void {
     "eval",
     "Function",
     "importScripts",
+    "Buffer",
+    "SharedArrayBuffer",
+    "Atomics",
   ]
   for (const name of blockedGlobals) {
     try {
@@ -151,9 +163,13 @@ function lockdownGlobals(): void {
       // Ignore non-configurable globals
     }
   }
+
+  // Strip ALL configurable properties from globalThis.Bun (non-configurable global object)
+  // so methods like Bun.which, Bun.openInEditor, Bun.dns, Bun.udpSocket, Bun.resolveSync,
+  // Bun.Glob, Bun.build, Bun.mmap, etc. cannot be reached via globalThis["B"+"un"].
   const bunGlobal = (globalThis as Record<string, unknown>).Bun
   if (bunGlobal !== null && typeof bunGlobal === "object") {
-    for (const prop of ["spawn", "spawnSync", "file", "write", "serve", "connect", "listen", "env"]) {
+    for (const prop of Object.getOwnPropertyNames(bunGlobal)) {
       try {
         Object.defineProperty(bunGlobal, prop, {
           value: undefined,
@@ -161,8 +177,47 @@ function lockdownGlobals(): void {
           configurable: false,
         })
       } catch {
-        // Ignore non-configurable Bun properties
+        // Non-configurable Bun sub-object (e.g. Bun.dns, Bun.env): strip its own methods too.
+        try {
+          const sub = (bunGlobal as Record<string, unknown>)[prop]
+          if (sub !== null && typeof sub === "object") {
+            for (const subProp of Object.getOwnPropertyNames(sub)) {
+              try {
+                Object.defineProperty(sub, subProp, { value: undefined, writable: false, configurable: false })
+              } catch {
+                // Ignore non-configurable nested properties
+              }
+            }
+          }
+        } catch {
+          // Ignore getter errors
+        }
       }
+    }
+    for (const sym of Object.getOwnPropertySymbols(bunGlobal)) {
+      try {
+        Object.defineProperty(bunGlobal, sym, {
+          value: undefined,
+          writable: false,
+          configurable: false,
+        })
+      } catch {
+        // Ignore non-configurable symbol properties
+      }
+    }
+  }
+
+  // Neutralize prototype-chain Function constructor escapes:
+  // ({}).constructor.constructor, (async()=>{}).constructor, (function*(){}).constructor, etc.
+  for (const proto of fnProtos) {
+    try {
+      Object.defineProperty(proto, "constructor", {
+        value: undefined,
+        writable: false,
+        configurable: false,
+      })
+    } catch {
+      // Ignore non-configurable constructor
     }
   }
 }
@@ -176,7 +231,7 @@ async function main(): Promise<void> {
 
   const pushLog = (level: string, args: unknown[]) => {
     const line = `[${level}] ${args.map((a) => (typeof a === "string" ? a : JSON.stringify(a))).join(" ")}`
-    const bytes = Buffer.byteLength(line, "utf8")
+    const bytes = textEncoder.encode(line).byteLength
     if (logBytes + bytes <= maxLogBytes) {
       logs.push(line)
       logBytes += bytes

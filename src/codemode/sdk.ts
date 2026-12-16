@@ -128,11 +128,12 @@ export async function dispatchCodeModeRpc(
     }
     case "fcg.slice": {
       const path = requireString(params[0], "path", 1024)
+      assertNotSensitivePath(path)
       const startLine = requireInt(params[1], 1, 1_000_000, "startLine")
       const endLine = requireInt(params[2], startLine, 1_000_000, "endLine")
-      if (handlers.fcgSlice) return handlers.fcgSlice(path, startLine, endLine)
+      if (handlers.fcgSlice) return capReadText(await handlers.fcgSlice(path, startLine, endLine))
       const content = await policy.read(path)
-      return content.split("\n").slice(startLine - 1, endLine).join("\n")
+      return capReadText(content.split("\n").slice(startLine - 1, endLine).join("\n"))
     }
     case "fcg.trace": {
       const fromSymbol = requireString(params[0], "fromSymbol", 512)
@@ -148,8 +149,9 @@ export async function dispatchCodeModeRpc(
       return handlers.buffersList ? handlers.buffersList() : []
     case "buffers.read": {
       const id = requireString(params[0], "id", 1024)
-      if (handlers.buffersRead) return handlers.buffersRead(id)
-      return policy.read(id)
+      assertNotSensitivePath(id)
+      if (handlers.buffersRead) return capReadText(await handlers.buffersRead(id))
+      return capReadText(await policy.read(id))
     }
     case "tests.runAffected": {
       const opts = isRecord(params[0]) ? { ref: optionalString(params[0].ref, 256) } : undefined
@@ -159,6 +161,7 @@ export async function dispatchCodeModeRpc(
       return handlers.previewSnapshot ? handlers.previewSnapshot() : { consoleErrorCount: 0, networkErrorCount: 0 }
     case "buffers.proposePatch": {
       const path = requireString(params[0], "path", 1024)
+      assertNotSensitivePath(path)
       await policy.resolveForWrite(path)
       const content = requireString(params[1], "content", 256 * 1024)
       const rationale = requireString(params[2], "rationale", 1024)
@@ -216,4 +219,29 @@ function requireInt(value: unknown, min: number, max: number, field: string): nu
 function optionalInt(value: unknown, min: number, max: number): number | undefined {
   if (value === undefined) return undefined
   return requireInt(value, min, max, "option")
+}
+
+const MAX_SDK_READ_CHARS = 64 * 1024
+const SAFE_ENV_TEMPLATE_RE = /(?:^|\/)\.env\.(?:example|sample|template|dist)$/i
+const SENSITIVE_PATH_PATTERNS: readonly RegExp[] = [
+  /(?:^|\/)\.env(?:\.[^/]+)?$/i,
+  /(?:^|\/)\.ssh(?:\/|$)/i,
+  /\.(?:pem|key|p8|p12|pfx|jwk|kdbx|jks|keystore)$/i,
+  /(?:^|\/)(?:id_rsa|id_ed25519|id_ecdsa|id_dsa)(?:\.pub)?$/i,
+  /(?:^|\/)\.(?:npmrc|netrc|pypirc|aws\/credentials|docker\/config\.json)$/i,
+  /(?:^|\/)(?:credentials|secrets?|service[-_]?account[^/]*)\.(?:json|ya?ml|toml|txt|ini)$/i,
+  /(?:^|\/)vault\.json$/i,
+]
+
+function assertNotSensitivePath(path: string): void {
+  const normalized = path.replace(/\\/g, "/").trim()
+  if (SAFE_ENV_TEMPLATE_RE.test(normalized)) return
+  if (SENSITIVE_PATH_PATTERNS.some((pattern) => pattern.test(normalized))) {
+    throw new Error(`CODEMODE_SENSITIVE_PATH: access to ${normalized} is blocked`)
+  }
+}
+
+function capReadText(text: string): string {
+  if (text.length <= MAX_SDK_READ_CHARS) return text
+  return text.slice(0, MAX_SDK_READ_CHARS)
 }

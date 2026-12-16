@@ -159,4 +159,52 @@ describe("Code-Mode isolated worker sandbox", () => {
     expect(pres.title).toBe("Run Code-Mode script")
     expect(pres.content).toBe("return await sdk.buffers.list();")
   })
+
+  test("blocks prototype-chain Function escapes, remaining Bun APIs, Buffer, and sensitive paths via SDK", async () => {
+    await writeFile(join(root, ".env"), "SECRET_KEY=supersecret\n", "utf8")
+
+    const escapeProbe = await runCodeMode({
+      policy,
+      script: `
+        const b = globalThis["B" + "un"];
+        return {
+          fnCtor: typeof (({}).constructor.constructor),
+          asyncCtor: typeof ((async () => {}).constructor),
+          genCtor: typeof ((function* () {}).constructor),
+          bunWhich: typeof b?.which,
+          bunOpenInEditor: typeof b?.openInEditor,
+          bunDnsLookup: typeof b?.dns?.lookup,
+          bunUdp: typeof b?.udpSocket,
+          bunResolveSync: typeof b?.resolveSync,
+          buffer: typeof globalThis["Buf" + "fer"],
+        };
+      `,
+    })
+    expect(escapeProbe.ok).toBe(true)
+    expect(escapeProbe.result).toEqual({
+      fnCtor: "undefined",
+      asyncCtor: "undefined",
+      genCtor: "undefined",
+      bunWhich: "undefined",
+      bunOpenInEditor: "undefined",
+      bunDnsLookup: "undefined",
+      bunUdp: "undefined",
+      bunResolveSync: "undefined",
+      buffer: "undefined",
+    })
+
+    const secretRead = await runCodeMode({
+      policy,
+      script: `return await sdk.buffers.read(".env");`,
+    })
+    expect(secretRead.ok).toBe(false)
+    expect(secretRead.error).toContain("CODEMODE_SENSITIVE_PATH")
+
+    const secretPatch = await runCodeMode({
+      policy,
+      script: `return await sdk.buffers.proposePatch(".env", "X=1", "overwrite env");`,
+    })
+    expect(secretPatch.ok).toBe(false)
+    expect(secretPatch.error).toContain("CODEMODE_SENSITIVE_PATH")
+  })
 })
