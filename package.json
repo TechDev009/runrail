@@ -1,6 +1,6 @@
 {
   "name": "runrail",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "private": false,
   "type": "module",
   "description": "A local-first, verification-first harness for coding agents.",

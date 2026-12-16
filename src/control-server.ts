@@ -3,7 +3,7 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypt
 import { homedir } from "node:os"
 import { isAbsolute, join, resolve } from "node:path"
 import { isIP } from "node:net"
-import { MCP_SERVER_NAME } from "./behavior/config.ts"
+import { BehaviorConfigError, MCP_SERVER_NAME, parsePermissionRule, type BehaviorPermissionRule } from "./behavior/config.ts"
 import { parseCodexTurn, RunrailControlError, RunrailSessionController, type RunrailControlInput, type RunrailRewindTarget, type RunrailToolConnectionRoute } from "./control.ts"
 import { RunrailSessionError, type RunrailSessionOptions } from "./session.ts"
 import { MAX_PROMPT_CHARS } from "./context/resources.ts"
@@ -630,6 +630,7 @@ async function serveControl(
       "computer.tools": computerBridge === undefined ? "configurable" : "available",
       "image.tools": imageService === undefined ? "configurable" : "available",
       "connection.login": process.platform === "win32" ? "unavailable" : "available",
+      "approval.rules": controller.session.hasSessionApprovalRules ? "available" : "unavailable",
       "session.compact": controller.session.canCompact ? "available" : "unavailable",
       "turn.codex": controller.supportsCodexTurn ? "available" : "unavailable",
       "turn.steer.live": controller.session.canSteerLive ? "available" : "unavailable",
@@ -1658,15 +1659,26 @@ async function dispatch(
     case "turn.cancel":
       controller.cancel(optionalString(params.reason) ?? "cancelled", optionalBoolean(params.clearQueued) ?? false)
       return controller.snapshot()
-    case "approval.resolve":
+    case "approval.resolve": {
+      const approved = requireBoolean(params.approved, "approved")
+      const scope = approvalScope(params.scope)
+      const rule = optionalApprovalRule(params.rule, approved, scope)
       return controller.resolveApproval(
         requireString(params.approvalId, "approvalId"),
-        requireBoolean(params.approved, "approved"),
+        approved,
         optionalString(params.reason),
-        approvalScope(params.scope),
+        scope,
         approvalAnswers(params.answers),
         approvalFollowUp(params),
+        rule,
       )
+    }
+    case "approval.rules.list":
+      return { rules: controller.listApprovalRules() }
+    case "approval.rules.add":
+      return { rules: controller.addApprovalRule(requireApprovalRule(params.rule ?? params)) }
+    case "approval.rules.remove":
+      return controller.removeApprovalRule(requireString(params.tool, "tool"), requireString(params.match, "match"))
     case "model.list":
       return controller.session.listModels()
     case "model.switch":
@@ -2596,6 +2608,7 @@ function taskDigest(task: import("./task/types.ts").NativeTaskRecord): string {
 
 function errorStatus(error: unknown): number {
   if (error instanceof ControlRpcError) return error.status
+  if (error instanceof BehaviorConfigError) return 400
   if (error instanceof GitError) return error.status
   if (error instanceof RunrailControlError) return 409
   if (error instanceof RunrailSessionError) return error.code === "SESSION_ANSWERS_INVALID" ? 400 : error.code === "SESSION_COMPACT_UNSUPPORTED" ? 501 : error.code === "SESSION_COMPACT_FAILED" || error.code === "SESSION_COMPACT_INVALID" ? 502 : 409
@@ -4618,6 +4631,22 @@ function approvalScope(value: unknown): "once" | "session" | undefined {
   return value
 }
 
+function requireApprovalRule(value: unknown): BehaviorPermissionRule {
+  try {
+    return parsePermissionRule(value)
+  } catch {
+    throw new ControlRpcError("CONTROL_INVALID_INPUT", 400, "rule is invalid")
+  }
+}
+
+function optionalApprovalRule(value: unknown, approved: boolean, scope: "once" | "session" | undefined): BehaviorPermissionRule | undefined {
+  if (value === undefined) return undefined
+  if (!approved || scope !== "session") throw new ControlRpcError("CONTROL_INVALID_INPUT", 400, "rule requires an approved session scope")
+  const parsed = requireApprovalRule(value)
+  if (parsed.policy !== "allow") throw new ControlRpcError("CONTROL_INVALID_INPUT", 400, "approval.resolve rule must use allow policy")
+  return parsed
+}
+
 /** "Ask me more" instead of all the answers: `followUp` true with the approval granted, and an optional note. */
 function approvalFollowUp(params: Record<string, unknown>): FollowUp | undefined {
   const followUp = parseFollowUp(params.followUp, params.note)
@@ -4833,11 +4862,17 @@ function publicError(error: unknown): { readonly code: string; readonly message:
 
 /** Compaction and live steering follow the running backend, which `backend.switch` can replace. */
 function liveContract(contract: RunrailControlContract, controller: RunrailSessionController): RunrailControlContract {
+  const approvalRules: RunrailControlCapabilityStatus = controller.session.hasSessionApprovalRules ? "available" : "unavailable"
   const compact: RunrailControlCapabilityStatus = controller.session.canCompact ? "available" : "unavailable"
   const steer: RunrailControlCapabilityStatus = controller.session.canSteerLive ? "available" : "unavailable"
   const codex: RunrailControlCapabilityStatus = controller.supportsCodexTurn ? "available" : "unavailable"
-  if (contract.capabilityStatus["turn.codex"] === codex && contract.capabilityStatus["session.compact"] === compact && contract.capabilityStatus["turn.steer.live"] === steer) return contract
-  return Object.freeze({ ...contract, capabilityStatus: Object.freeze({ ...contract.capabilityStatus, "session.compact": compact, "turn.codex": codex, "turn.steer.live": steer }) })
+  if (
+    contract.capabilityStatus["approval.rules"] === approvalRules
+    && contract.capabilityStatus["turn.codex"] === codex
+    && contract.capabilityStatus["session.compact"] === compact
+    && contract.capabilityStatus["turn.steer.live"] === steer
+  ) return contract
+  return Object.freeze({ ...contract, capabilityStatus: Object.freeze({ ...contract.capabilityStatus, "approval.rules": approvalRules, "session.compact": compact, "turn.codex": codex, "turn.steer.live": steer }) })
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

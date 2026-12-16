@@ -279,20 +279,86 @@ async function resolveWorkspaceFile(cwd: string, relativePath: string): Promise<
   return canonical
 }
 
-function parseRule(value: unknown): BehaviorPermissionRule {
+const RULE_TOOL = /^[A-Za-z0-9_.:-]+$/
+const CONTROL_CHAR = /[\0-\x1f\x7f-\x9f]/
+const SHELL_CHAIN_META = /[&;|`<>]|\$\(|\$\{|[\r\n]/
+export const MAX_SESSION_RULES = 64
+
+export function parsePermissionRule(value: unknown): BehaviorPermissionRule {
   if (!isRecord(value)) throw new BehaviorConfigError("permission rule is invalid")
   const tool = value.tool
   const match = value.match
   const policy = value.policy
-  if (typeof tool !== "string" || tool.length === 0 || tool.length > 64) throw new BehaviorConfigError("permission rule tool is invalid")
-  if (typeof match !== "string" || match.length === 0 || match.length > 256) throw new BehaviorConfigError("permission rule match is invalid")
+  if (typeof tool !== "string" || tool.length === 0 || tool.length > 64 || !RULE_TOOL.test(tool)) throw new BehaviorConfigError("permission rule tool is invalid")
+  if (typeof match !== "string" || match.length === 0 || match.length > 256 || Buffer.byteLength(match) > 256 || CONTROL_CHAR.test(match)) throw new BehaviorConfigError("permission rule match is invalid")
   if (policy !== "allow" && policy !== "ask" && policy !== "deny") throw new BehaviorConfigError("permission rule policy is invalid")
   return Object.freeze({ tool, match, policy })
+}
+
+function parseRule(value: unknown): BehaviorPermissionRule {
+  return parsePermissionRule(value)
+}
+
+/**
+ * Mutable per-session permission rules for the native loop.
+ *
+ * Session rules are bounded and validated identically to config rules.
+ * They never override persistent `deny` or `ask` guardrails from `BehaviorConfig`.
+ */
+export class SessionApprovalRules {
+  private readonly rules: BehaviorPermissionRule[] = []
+
+  list(): readonly BehaviorPermissionRule[] {
+    return Object.freeze([...this.rules])
+  }
+
+  validateAddition(candidate: unknown): BehaviorPermissionRule {
+    const rule = parsePermissionRule(candidate)
+    if (this.rules.length >= MAX_SESSION_RULES && !this.rules.some((entry) => entry.tool === rule.tool && entry.match === rule.match)) {
+      throw new BehaviorConfigError("too many session permission rules")
+    }
+    return rule
+  }
+
+  add(candidate: unknown): readonly BehaviorPermissionRule[] {
+    const rule = this.validateAddition(candidate)
+    const index = this.rules.findIndex((existing) => existing.tool === rule.tool && existing.match === rule.match)
+    if (index >= 0) {
+      this.rules[index] = rule
+      return this.list()
+    }
+    this.rules.push(rule)
+    return this.list()
+  }
+
+  remove(tool: string, match: string): boolean {
+    const index = this.rules.findIndex((existing) => existing.tool === tool && existing.match === match)
+    if (index < 0) return false
+    this.rules.splice(index, 1)
+    return true
+  }
+
+  clear(): void {
+    this.rules.length = 0
+  }
 }
 
 /** `*` matches any run, `?` matches one character. All else is literal. */
 export function matchGlob(pattern: string, value: string): boolean {
   return wildcardMatch(pattern, value)
+}
+
+/**
+ * A scoped `run_command` allow rule (anything narrower than `*`) must never auto-approve
+ * a command containing shell chaining, piping, subshells, or redirections unless the rule
+ * pattern is the exact action. `deny` and `ask` rules always match normally.
+ */
+function ruleMatchesAction(rule: BehaviorPermissionRule, toolName: string, action: string): boolean {
+  if (rule.tool !== toolName) return false
+  if (rule.policy === "allow" && toolName === "run_command" && rule.match !== "*" && SHELL_CHAIN_META.test(action) && rule.match !== action) {
+    return false
+  }
+  return matchGlob(rule.match, action)
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -303,11 +369,38 @@ function isNotFound(error: unknown): boolean {
   return error instanceof Error && "code" in error && (error as NodeJS.ErrnoException).code === "ENOENT"
 }
 
-/** First matching rule wins; otherwise the default policy applies. */
-export function behaviorPolicyFor(config: BehaviorConfig, toolName: string, action: string): BehaviorPolicy {
+/**
+ * First matching rule wins; otherwise the default policy applies.
+ * Persistent `deny`/`ask` rules always take precedence over session-scoped `allow` rules,
+ * and session `deny`/`ask` rules can tighten a persistent `allow`.
+ */
+export function behaviorPolicyFor(
+  config: BehaviorConfig,
+  toolName: string,
+  action: string,
+  sessionRules?: readonly BehaviorPermissionRule[],
+): BehaviorPolicy {
+  let persistentMatch: BehaviorPolicy | undefined
   for (const rule of config.permissionRules) {
-    if (rule.tool === toolName && matchGlob(rule.match, action)) return rule.policy
+    if (ruleMatchesAction(rule, toolName, action)) {
+      persistentMatch = rule.policy
+      break
+    }
   }
+  if (persistentMatch === "deny" || persistentMatch === "ask") return persistentMatch
+
+  let sessionMatch: BehaviorPolicy | undefined
+  if (sessionRules !== undefined && sessionRules.length > 0) {
+    for (const rule of sessionRules) {
+      if (ruleMatchesAction(rule, toolName, action)) {
+        sessionMatch = rule.policy
+        break
+      }
+    }
+  }
+  if (sessionMatch === "deny" || sessionMatch === "ask") return sessionMatch
+  if (persistentMatch === "allow" || sessionMatch === "allow") return "allow"
+
   if (BEHAVIOR_READ_ONLY_TOOLS.has(toolName)) return "allow"
   if (!BEHAVIOR_MUTATING_TOOLS.includes(toolName) && config.permissionDefault !== "allow") return config.permissionDefault
   switch (config.mode) {
@@ -319,13 +412,20 @@ export function behaviorPolicyFor(config: BehaviorConfig, toolName: string, acti
   }
 }
 
-export function shouldRequestApproval(config: BehaviorConfig, toolName: string, action: string): boolean {
-  return behaviorPolicyFor(config, toolName, action) !== "allow"
+export function shouldRequestApproval(
+  config: BehaviorConfig,
+  toolName: string,
+  action: string,
+  sessionRules?: readonly BehaviorPermissionRule[],
+): boolean {
+  return behaviorPolicyFor(config, toolName, action, sessionRules) !== "allow"
 }
 
 export interface BehaviorApprovalOptions {
   /** A caller can resolve approvals later. Without one, a request the policy wants reviewed is denied at once. */
   readonly pending?: boolean
+  /** Optional mutable session-scoped rules evaluated alongside persistent config rules. */
+  readonly sessionRules?: SessionApprovalRules
 }
 
 export function createBehaviorApprovalPort(config: BehaviorConfig, options: BehaviorApprovalOptions = {}): NativeApprovalPort {
@@ -336,7 +436,7 @@ export function createBehaviorApprovalPort(config: BehaviorConfig, options: Beha
     // approval.required is emitted by the engine either way.
     request: ({ tool, action, input, signal }) => {
       if (signal.aborted) return false
-      const policy = inputPolicy(config, tool.name, input, typeof action === "string" ? action : "")
+      const policy = inputPolicy(config, tool.name, input, typeof action === "string" ? action : "", options.sessionRules?.list())
       if (policy === "allow") return true
       return policy === "ask" && options.pending === true ? new Promise<boolean>(() => undefined) : false
     },
@@ -344,14 +444,18 @@ export function createBehaviorApprovalPort(config: BehaviorConfig, options: Beha
 }
 
 /** Apply the behavior policy to caller-owned and native tools alike. */
-export function applyBehaviorToolPolicy(tools: readonly NativeTool[], config: BehaviorConfig): readonly NativeTool[] {
+export function applyBehaviorToolPolicy(
+  tools: readonly NativeTool[],
+  config: BehaviorConfig,
+  options: Pick<BehaviorApprovalOptions, "sessionRules"> = {},
+): readonly NativeTool[] {
   return Object.freeze(tools.map((tool) => {
     const existing = tool.requiresApproval
     return Object.freeze({
       ...tool,
       requiresApproval: async (input: unknown): Promise<boolean> => {
         const explicitlyRequired = typeof existing === "function" ? await existing(input) : existing === true
-        return explicitlyRequired || inputPolicy(config, tool.name, input, tool.name) !== "allow"
+        return explicitlyRequired || inputPolicy(config, tool.name, input, tool.name, options.sessionRules?.list()) !== "allow"
       },
     })
   }))
@@ -380,13 +484,19 @@ function isPlanSafeTool(tool: { readonly name?: string; readonly capabilities?: 
 const STRICTNESS: Readonly<Record<BehaviorPolicy, number>> = { allow: 0, ask: 1, deny: 2 }
 
 /** The strictest policy over every way the call can be named, so `/usr/bin/git push` meets a `git push *` rule and earns no `git *` allow. */
-function inputPolicy(config: BehaviorConfig, toolName: string, input: unknown, fallback: string): BehaviorPolicy {
+function inputPolicy(
+  config: BehaviorConfig,
+  toolName: string,
+  input: unknown,
+  fallback: string,
+  sessionRules?: readonly BehaviorPermissionRule[],
+): BehaviorPolicy {
   let strictest: BehaviorPolicy | undefined
   for (const action of approvalActions(toolName, input, fallback)) {
-    const policy = behaviorPolicyFor(config, toolName, action)
+    const policy = behaviorPolicyFor(config, toolName, action, sessionRules)
     if (strictest === undefined || STRICTNESS[policy] > STRICTNESS[strictest]) strictest = policy
   }
-  return strictest ?? behaviorPolicyFor(config, toolName, fallback || toolName)
+  return strictest ?? behaviorPolicyFor(config, toolName, fallback || toolName, sessionRules)
 }
 
 const ACTION_LABEL_KEYS = ["action", "command", "path", "operation"] as const

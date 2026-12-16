@@ -4,6 +4,20 @@ All notable changes to Runrail will be documented here.
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-15
+
+- Native sessions support temporary approval rules through the control API.
+  Clients can list and revoke them during a session.
+
+- Clients that read capabilities or other details from `GET /health` now need
+  a bearer token, including on loopback. Unauthenticated health checks still
+  return `{ "ok": true }`.
+- Remote HTTP connectors without an explicit host allowlist check resolved
+  addresses and connect to a verified public address.
+- Workspace search reads files in parallel and includes files whose entire
+  contents are `skip` or `ignore`.
+- The Claude Agent SDK installer now verifies and loads version 0.3.347.
+
 - A pull request trigger starts one run per head commit: a push to a watched
   pull request runs once more, the same commit never runs twice. It leaves
   drafts alone until they are ready, skips pull requests over 4,000 changed

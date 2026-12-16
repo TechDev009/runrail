@@ -2,6 +2,7 @@ import type { AgentBackend, AgentBackendInfo, AgentEvent } from "@nifrajs/agent-
 import { createDefaultBackendRegistry } from "./backend/defaults.ts"
 import { CodexAppServerBackend } from "./backend/codex-app-server.ts"
 import { isThinkingLevel, type ThinkingLevel, type ModelDescriptor, type ModelSelection } from "./model/catalog.ts"
+import type { BehaviorPermissionRule } from "./behavior/config.ts"
 import { createRunrailSession, RunrailSession, type ApprovalScope, type RunrailCompaction, type RunrailCompactionReason, type RunrailSessionOptions } from "./session.ts"
 import type { ApprovalAnswers, FollowUp } from "./harness/questions.ts"
 import { MAX_PROMPT_CHARS, parseRunrailPromptInput, type RunrailPromptInput } from "./context/resources.ts"
@@ -336,8 +337,20 @@ export class RunrailSessionController {
     return new Promise<void>((resolve) => this.idleWaiters.add(resolve))
   }
 
-  resolveApproval(approvalId: string, approved: boolean, reason?: string, scope?: ApprovalScope, answers?: ApprovalAnswers, followUp?: FollowUp) {
-    return this.session.resolveApproval(approvalId, approved, reason, scope, answers, followUp)
+  resolveApproval(approvalId: string, approved: boolean, reason?: string, scope?: ApprovalScope, answers?: ApprovalAnswers, followUp?: FollowUp, rule?: BehaviorPermissionRule) {
+    return this.session.resolveApproval(approvalId, approved, reason, scope, answers, followUp, rule)
+  }
+
+  listApprovalRules(): readonly BehaviorPermissionRule[] {
+    return this.session.listApprovalRules()
+  }
+
+  addApprovalRule(rule: BehaviorPermissionRule): readonly BehaviorPermissionRule[] {
+    return this.session.addApprovalRule(rule)
+  }
+
+  removeApprovalRule(tool: string, match: string): { readonly removed: boolean; readonly rules: readonly BehaviorPermissionRule[] } {
+    return this.session.removeApprovalRule(tool, match)
   }
 
   /** Re-reads the skill folders so a skill added since the session started is listed. A failed read keeps the last good set. */

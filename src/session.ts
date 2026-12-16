@@ -76,8 +76,10 @@ import {
   filterToolsForMode,
   loadBehaviorForSession,
   resolveBehaviorConfigPath,
+  SessionApprovalRules,
   type BehaviorConfig,
   type BehaviorMcpServer,
+  type BehaviorPermissionRule,
 } from "./behavior/config.ts"
 import { exportSessionEvidence, importSessionEvidence, isImportedEvidencePayload, type SessionEvidenceBundle } from "./session/transfer.ts"
 import type { TranscriptBundle, TranscriptCompactionOptions, TranscriptReadOptions, TranscriptRecord, TranscriptRecoveryResult, TranscriptStore } from "./transcript/index.ts"
@@ -359,6 +361,8 @@ export interface RunrailRuntime {
   readonly reviews: ReviewRelay
   /** Where a thread on Claude Code or Codex can start from a conversation that tool recorded itself. */
   readonly toolSessions?: ToolSessions
+  /** Mutable per-session approval rules for the native loop. */
+  readonly sessionApprovalRules?: SessionApprovalRules
 }
 
 export interface ToolSessions {
@@ -541,6 +545,7 @@ export class RunrailSession {
   /** When a coding tool's time budget runs out, on the `performance.now()` clock; native counts its own. */
   private readonly endsAt?: number
   private lastEventSeq = 0
+  private readonly sessionApprovalRules?: SessionApprovalRules
 
   constructor(
     policy: WorkspacePolicy,
@@ -575,6 +580,7 @@ export class RunrailSession {
       readonly reviews?: ReviewRelay
       readonly toolSessions?: ToolSessions
       readonly checkpoints?: TurnCheckpoints
+      readonly sessionApprovalRules?: SessionApprovalRules
     },
   ) {
     this.policy = policy
@@ -623,6 +629,7 @@ export class RunrailSession {
     this.endsAt = controls.endsAt
     this.toolSessions = controls.toolSessions
     this.checkpoints = controls.checkpoints
+    this.sessionApprovalRules = controls.sessionApprovalRules
     controls.reviews?.attach((frame) => this.recordReview(frame))
   }
 
@@ -1046,14 +1053,41 @@ export class RunrailSession {
     return this.host.pendingApprovals
   }
 
+  get hasSessionApprovalRules(): boolean {
+    return this.sessionApprovalRules !== undefined
+  }
+
+  listApprovalRules(): readonly BehaviorPermissionRule[] {
+    return this.sessionApprovalRules?.list() ?? Object.freeze([])
+  }
+
+  addApprovalRule(rule: BehaviorPermissionRule): readonly BehaviorPermissionRule[] {
+    if (this.sessionApprovalRules === undefined) throw new RunrailSessionError("SESSION_TOOL_SESSION_UNSUPPORTED", "this backend does not support runtime approval rules")
+    return this.sessionApprovalRules.add(rule)
+  }
+
+  removeApprovalRule(tool: string, match: string): { readonly removed: boolean; readonly rules: readonly BehaviorPermissionRule[] } {
+    if (this.sessionApprovalRules === undefined) return Object.freeze({ removed: false, rules: Object.freeze([]) })
+    const removed = this.sessionApprovalRules.remove(tool, match)
+    return Object.freeze({ removed, rules: this.sessionApprovalRules.list() })
+  }
+
   /** Session scope is sent to the backend before the host's yes/no settlement; question answers travel separately. */
-  resolveApproval(approvalId: string, approved: boolean, reason?: string, scope?: ApprovalScope, answers?: ApprovalAnswers, followUp?: FollowUp) {
+  resolveApproval(approvalId: string, approved: boolean, reason?: string, scope?: ApprovalScope, answers?: ApprovalAnswers, followUp?: FollowUp, rule?: BehaviorPermissionRule) {
     if (!approved && approvalIsQuestion(this.backend, this.snapshot.id, approvalId)) throw new RunrailSessionError("SESSION_ANSWERS_INVALID", QUESTION_NEEDS_ANSWERS)
-    if (approved && scope === "session") rememberApprovalForSession(this.backend, this.snapshot.id, approvalId)
+    if (approved && scope === "session") {
+      rememberApprovalForSession(this.backend, this.snapshot.id, approvalId)
+    }
     if (approved && (answers !== undefined || followUp !== undefined)) answerApprovalQuestions(this.backend, this.snapshot.id, approvalId, answers ?? NO_ANSWERS, followUp)
     // The host takes only yes or no, so keep unanswered structured questions pending before settling it.
     if (approved && approvalNeedsAnswers(this.backend, this.snapshot.id, approvalId)) throw new RunrailSessionError("SESSION_ANSWERS_INVALID", QUESTION_NEEDS_ANSWERS)
-    return this.host.resolveApproval(approvalId, approved, reason)
+    const rules = approved && scope === "session" ? this.sessionApprovalRules : undefined
+    if (rule === undefined || rules === undefined) return this.host.resolveApproval(approvalId, approved, reason)
+    const validated = rules.validateAddition(rule)
+    return this.host.resolveApproval(approvalId, approved, reason).then((decision) => {
+      if (decision?.approved) rules.add(validated)
+      return decision
+    })
   }
 
   async stop(reason = "stopped"): Promise<void> {
@@ -1126,6 +1160,7 @@ export async function createRunrailSession(options: RunrailSessionOptions): Prom
     ...(runtime.usage === undefined && options.budget?.maxDurationMs !== undefined ? { endsAt: startedAt + options.budget.maxDurationMs } : {}),
     reviews: runtime.reviews,
     ...(runtime.toolSessions === undefined ? {} : { toolSessions: runtime.toolSessions }),
+    ...(runtime.sessionApprovalRules === undefined ? {} : { sessionApprovalRules: runtime.sessionApprovalRules }),
     ...(options.checkpoints === true && options.sessionDir !== undefined ? { checkpoints: new TurnCheckpoints({ root: runtime.policy.root, dir: join(options.sessionDir, "checkpoints") }) } : {}),
   })
   // History is context for the model, not state: a transcript it cannot read starts without it, and
@@ -1187,7 +1222,8 @@ async function buildRunrailRuntime(options: RunrailSessionOptions, owned: (() =>
     },
   )
   const behavior = options.readOnly === true ? readOnlyBehavior(loadedBehavior) : loadedBehavior
-  const behaviorApproval = behavior === undefined ? undefined : createBehaviorApprovalPort(behavior, { pending: options.pendingApprovals === true })
+  const sessionApprovalRules = options.backend === "native" && behavior !== undefined && options.approval === undefined ? new SessionApprovalRules() : undefined
+  const behaviorApproval = behavior === undefined ? undefined : createBehaviorApprovalPort(behavior, { pending: options.pendingApprovals === true, ...(sessionApprovalRules === undefined ? {} : { sessionRules: sessionApprovalRules }) })
   const integrationOption = options.integrations
   const pluginHost = options.pluginHost ?? integrationOption?.pluginHost
   const piExtensions = options.piExtensions ?? integrationOption?.piExtensions
@@ -1310,7 +1346,7 @@ async function buildRunrailRuntime(options: RunrailSessionOptions, owned: (() =>
   // Plan mode is genuinely read-only: mutating native tools never reach the model.
   const modeTools = behavior?.mode === "plan" ? filterToolsForMode(mergedTools, behavior.mode) : mergedTools
   const admittedTools = options.allowedToolCapabilities === undefined ? modeTools : modeTools.filter((tool) => (tool.capabilities?.length ?? 0) > 0 && tool.capabilities!.every((capability) => options.allowedToolCapabilities!.includes(capability)))
-  const tools = behavior === undefined ? admittedTools : applyBehaviorToolPolicy(admittedTools, behavior)
+  const tools = behavior === undefined ? admittedTools : applyBehaviorToolPolicy(admittedTools, behavior, sessionApprovalRules === undefined ? {} : { sessionRules: sessionApprovalRules })
   const registry = options.registry ?? createDefaultBackendRegistry({
     native: () => {
       if (nativeModel === undefined) throw new Error("native model was not initialized")
@@ -1439,6 +1475,7 @@ async function buildRunrailRuntime(options: RunrailSessionOptions, owned: (() =>
     }),
     reviews,
     ...(toolSessions === undefined ? {} : { toolSessions }),
+    ...(sessionApprovalRules === undefined ? {} : { sessionApprovalRules }),
   }
 }
 

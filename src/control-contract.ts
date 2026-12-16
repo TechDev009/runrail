@@ -93,6 +93,7 @@ export const RUNRAIL_CONTROL_CAPABILITIES = [
   "background",
   "browser",
   "approval.scope",
+  "approval.rules",
   "approval.questions",
   "approval.followUp",
   "connection.settings",
