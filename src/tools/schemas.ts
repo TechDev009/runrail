@@ -94,6 +94,13 @@ const SCHEMAS: Readonly<Record<string, ToolInputSchema>> = Object.freeze({
     ["id"],
   ),
   run_verification: object({ name: { type: "string", enum: ["check", "assure", "test"], description: "Verification gate to run." } }, ["name"]),
+  code_mode: object(
+    {
+      script: { type: "string", description: "TypeScript body executed in an isolated sandbox with `sdk` and `console`." },
+      timeoutMs: integer("Wall-clock timeout in milliseconds (50..5000). Defaults to 5000.", 50, 5_000),
+    },
+    ["script"],
+  ),
   update_plan: object(
     {
       explanation: { type: "string", description: "Optional note about why the plan changed." },

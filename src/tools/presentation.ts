@@ -124,6 +124,17 @@ export function describeToolCall(name: string, input: unknown, options: ToolPres
     const verb = typeof value.from === "string" ? "Change a picture" : "Make a picture"
     return Object.freeze({ kind: "other", ...(path === undefined ? {} : { path }), title: (path === undefined ? verb : `${verb}: ${path}`).replace(/\s+/g, " ").slice(0, MAX_TITLE), truncated: false })
   }
+  if (name.trim().toLowerCase() === "code_mode") {
+    const state = { truncated: false }
+    const content = preview(value.script, state)
+    return Object.freeze({
+      kind: "other",
+      tool: "code_mode",
+      title: "Run Code-Mode script",
+      ...(content === undefined ? {} : { content }),
+      truncated: state.truncated,
+    })
+  }
   const mcp = /^mcp__([^_](?:[^_]|_(?!_))*)__(.+)$/.exec(name)
   const normalized = name.trim().toLowerCase()
   const typeHint = typeof value.type === "string" ? value.type.toLowerCase() : undefined
