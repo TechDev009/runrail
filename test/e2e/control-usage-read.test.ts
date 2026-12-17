@@ -87,7 +87,7 @@ describe("usage.read", () => {
   })
   test("reads the usual login, and a connection with its own folder, in an empty folder of the session's", async () => {
     const { running, asked, sessionDir, accountsDir } = await start()
-    const health = await (await fetch(`${running.handle.url}/health`)).json() as { capabilityStatus: Record<string, string> }
+    const health = await (await fetch(`${running.handle.url}/health`, { headers: { authorization: `Bearer ${running.handle.token}` } })).json() as { capabilityStatus: Record<string, string> }
     expect(health.capabilityStatus["usage.read"]).toBe("available")
 
     expect(await rpc(running, "usage.read", { tool: "claude-code" })).toEqual({ status: 200, code: null, result: { plan: claudePlan } })

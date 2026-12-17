@@ -138,15 +138,23 @@ export function createSystemPromptModelPort(inner: NativeModelPort, source: Syst
 /** Builds the instructions once per set of tools, so the text is the same from request to request. */
 export function createSystemPromptSource(input: Omit<DefaultPromptInput, "tools">, context: () => string): SystemPromptSource {
   let key: string | undefined
+  let contextKey: string | undefined
   let prompt = ""
+  let assembled = ""
   return {
     text(tools) {
       const next = tools.join("\n")
-      if (next !== key) {
+      const nextContext = context()
+      const toolsChanged = next !== key
+      if (toolsChanged) {
         key = next
         prompt = defaultCodingPrompt({ ...input, tools })
       }
-      return assembleSystemPrompt(prompt, context())
+      if (toolsChanged || nextContext !== contextKey) {
+        contextKey = nextContext
+        assembled = assembleSystemPrompt(prompt, nextContext)
+      }
+      return assembled
     },
   }
 }

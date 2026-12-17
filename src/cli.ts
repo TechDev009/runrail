@@ -1562,6 +1562,8 @@ async function openHeadlessRole(request: SetupTurnRequest, cwd: string, options:
     verifyAfterTurn: false,
     metrics: new RunrailMetrics(),
     ...(options.harnessAuth === undefined ? {} : { harnessAuth: options.harnessAuth }),
+    // A planner or reviewer reads the project and changes nothing, however its prompt reads.
+    ...(plan ? { readOnly: true } : {}),
   }
   if (role.route === "native") {
     if (role.connectionId === undefined || role.model === undefined) throw new Error(`the ${request.role} runs on Runrail's own loop, which needs a connection and a model in the setup`)

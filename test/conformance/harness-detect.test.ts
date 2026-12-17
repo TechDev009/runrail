@@ -237,7 +237,7 @@ describe("coding tool status", () => {
     const call = async (params: Record<string, unknown> = {}): Promise<Response> =>
       fetch(`${server.handle.url}/rpc`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify({ method: "harness.status", params }) })
     try {
-      const health = await (await fetch(`${server.handle.url}/health`)).json() as { capabilityStatus: Record<string, string> }
+      const health = await (await fetch(`${server.handle.url}/health`, { headers: { authorization: `Bearer ${server.handle.token}` } })).json() as { capabilityStatus: Record<string, string> }
       expect(health.capabilityStatus["harness.status"]).toBe("available")
       const first = await call()
       expect(first.status).toBe(200)

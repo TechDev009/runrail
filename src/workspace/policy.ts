@@ -208,28 +208,40 @@ function rootPolicy(root: string): RootPolicy {
       assertPositiveBound(maxFileBytes, 1, DEFAULT_MAX_FILE_BYTES, "maxFileBytes")
       const entries = await walk(input, (path, type) => type === "file", 16, MAX_SEARCH_FILES, (name) => !GENERATED_FOLDERS.has(name.toLowerCase()), report)
       const matches: WorkspaceSearchMatch[] = []
-      for (const entry of entries) {
-        if (entry.type !== "file") continue
-        if ((entry.bytes ?? 0) > maxFileBytes) {
-          if (report !== undefined) report.skipped += 1
-          continue
-        }
-        let content: string
-        try {
-          content = await policy.read(entry.path, maxFileBytes)
-        } catch {
-          if (report !== undefined) report.skipped += 1
-          continue
-        }
-        if (content.includes("\0")) continue
-        const lines = content.split(/\r?\n/)
-        for (let index = 0; index < lines.length; index += 1) {
-          const line = lines[index] as string
-          if (!line.includes(query)) continue
-          matches.push({ path: entry.path, line: index + 1, text: line.slice(0, 1_024) })
-          if (matches.length >= maxResults) {
-            if (report !== undefined) report.truncated = true
-            return Object.freeze(matches)
+      const CONCURRENCY = 24
+      type SearchRead = { readonly kind: "ok"; readonly content: string } | { readonly kind: "skip" } | { readonly kind: "ignore" }
+      for (let offset = 0; offset < entries.length; offset += CONCURRENCY) {
+        const batch = entries.slice(offset, offset + CONCURRENCY)
+        const results = await Promise.all(
+          batch.map(async (entry): Promise<SearchRead> => {
+            if (entry.type !== "file") return { kind: "ignore" }
+            if ((entry.bytes ?? 0) > maxFileBytes) return { kind: "skip" }
+            try {
+              return { kind: "ok", content: await policy.read(entry.path, maxFileBytes) }
+            } catch {
+              return { kind: "skip" }
+            }
+          }),
+        )
+        for (let i = 0; i < batch.length; i += 1) {
+          const entry = batch[i]!
+          const result = results[i]!
+          if (result.kind === "ignore") continue
+          if (result.kind === "skip") {
+            if (report !== undefined) report.skipped += 1
+            continue
+          }
+          const { content } = result
+          if (content.includes("\0")) continue
+          const lines = content.split(/\r?\n/)
+          for (let index = 0; index < lines.length; index += 1) {
+            const line = lines[index] as string
+            if (!line.includes(query)) continue
+            matches.push({ path: entry.path, line: index + 1, text: line.slice(0, 1_024) })
+            if (matches.length >= maxResults) {
+              if (report !== undefined) report.truncated = true
+              return Object.freeze(matches)
+            }
           }
         }
       }
@@ -336,7 +348,7 @@ const SENSITIVE_NAMES: readonly string[] = [".env", ".npmrc", ".pypirc", ".netrc
 const SENSITIVE_NAME_PREFIXES: readonly string[] = [".env."]
 const SENSITIVE_EXTENSIONS: readonly string[] = ["pem", "key", "p12", "pfx", "keystore", "jks"]
 /** Folders whose files are all credentials, such as `~/.aws` copied into a project. */
-const SENSITIVE_FOLDERS: readonly string[] = [".aws", ".ssh", ".gnupg", ".docker", ".kube", ".azure", ".config/gcloud"]
+const SENSITIVE_FOLDERS: readonly string[] = [".aws", ".ssh", ".gnupg", ".docker", ".kube", ".azure", ".config/gcloud", ".config/gh"]
 const SENSITIVE_NAME_SET: ReadonlySet<string> = new Set(SENSITIVE_NAMES)
 const SENSITIVE_FOLDER_SET: ReadonlySet<string> = new Set(SENSITIVE_FOLDERS)
 /** `.env.example` and its kin hold placeholders and are meant to be read and edited. */

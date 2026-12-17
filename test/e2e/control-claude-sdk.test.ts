@@ -43,10 +43,10 @@ async function start(): Promise<Running> {
 
 test("the desktop's engine reports a missing SDK and downloads it only when asked to", async () => {
   let downloaded = false
-  registerClaudeAgentSdkInstaller({ version: "0.3.288", installed: () => downloaded, install: async () => { downloaded = true } })
+  registerClaudeAgentSdkInstaller({ version: "0.3.347", installed: () => downloaded, install: async () => { downloaded = true } })
   const running = await start()
   const status = await rpc(running, "claude.sdk.status")
-  expect(status.result).toMatchObject({ ready: false, source: "installable", version: "0.3.288", npmUrl: "https://www.npmjs.com/package/@anthropic-ai/claude-agent-sdk" })
+  expect(status.result).toMatchObject({ ready: false, source: "installable", version: "0.3.347", npmUrl: "https://www.npmjs.com/package/@anthropic-ai/claude-agent-sdk" })
   expect(downloaded).toBe(false)
 
   expect((await rpc(running, "claude.sdk.install")).code).toBe("CONTROL_INVALID_INPUT")
@@ -61,7 +61,7 @@ test("a failed download says why, and an engine with no installer names the comm
   expect([none.status, none.code]).toEqual([501, "CONTROL_CAPABILITY_UNAVAILABLE"])
   expect(none.message).toContain("bun add")
 
-  registerClaudeAgentSdkInstaller({ version: "0.3.288", installed: () => false, install: async () => { throw new Error("agent SDK download failed: HTTP 503") } })
+  registerClaudeAgentSdkInstaller({ version: "0.3.347", installed: () => false, install: async () => { throw new Error("agent SDK download failed: HTTP 503") } })
   const failed = await rpc(running, "claude.sdk.install", { confirm: true })
   expect([failed.status, failed.code, failed.message]).toEqual([502, "CONTROL_CLAUDE_SDK_INSTALL_FAILED", "agent SDK download failed: HTTP 503"])
 })

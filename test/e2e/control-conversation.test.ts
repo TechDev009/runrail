@@ -37,7 +37,7 @@ test("conversation read rebuilds the live thread and task titles can be renamed"
   cleanup.push(() => running.handle.stop())
   const rpc = rpcFor(running.handle.url)
 
-  const health = await (await fetch(`${running.handle.url}/health`)).json() as { capabilityStatus: Record<string, string> }
+  const health = await (await fetch(`${running.handle.url}/health`, { headers: { authorization: `Bearer ${running.handle.token}` } })).json() as { capabilityStatus: Record<string, string> }
   expect(health.capabilityStatus["session.conversation"]).toBe("available")
   expect(health.capabilityStatus["task.rename"]).toBe("available")
 

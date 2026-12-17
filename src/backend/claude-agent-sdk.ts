@@ -17,7 +17,7 @@ import { RUNRAIL_VERSION } from "../version.ts"
 import { HarnessAuthError, isRouteEnvironment, parseHarnessAuthOptions, resolveHarnessEnvironment } from "../harness/auth.ts"
 import { mapClaudeTask } from "../harness/claude-tasks.ts"
 import { declinedMessage, userNote } from "../harness/declined.ts"
-import { CLAUDE_SEARCH_TOOL_RULES, HARNESS_ROUTE_LIMITS, HarnessLaunchError, effortFromThinking, isHarnessModelId, isMessageMark, isVendorSessionId, parseHarnessLaunchOptions, type HarnessEffort, type HarnessLaunchOptions, type HarnessPermissionMode } from "../harness/launch.ts"
+import { CLAUDE_READ_ONLY_REFUSED_TOOLS, CLAUDE_SEARCH_TOOL_RULES, HARNESS_ROUTE_LIMITS, HarnessLaunchError, effortFromThinking, isHarnessModelId, isMessageMark, isVendorSessionId, parseHarnessLaunchOptions, type HarnessEffort, type HarnessLaunchOptions, type HarnessPermissionMode } from "../harness/launch.ts"
 import { emitLive, mapClaudeCodeEvent, stampEventSnapshot } from "../harness/mappers.ts"
 import { mappedEvents } from "../harness/types.ts"
 import { claudePlanLimits, claudeUsageLimits } from "../harness/plan-limits.ts"
@@ -28,7 +28,7 @@ import { vendorSessionEntry, type VendorSessionEntry, type VendorSessionStore } 
 import type { RunrailLiveSink, RunrailPlanLimitsFrame, RunrailUsageReading } from "../live/types.ts"
 import { APPROVAL_REVIEWED, MAX_REVIEW_DETAIL, REVIEWER_NOTICE, claudeDenial, claudeUnaskedDenial, oneLine as reviewLine } from "../harness/review.ts"
 import { FOLLOW_UP_UNSUPPORTED, QUESTION_ACTION, QUESTION_CAPABILITY, QUESTION_NEEDS_ANSWERS, answersMismatch, claudeAnsweredInput, claudeQuestions, claudeQuestionsTitle, claudeTakesFollowUp, elicitationAnswer, elicitationMismatch, mcpElicitation, questionsReason, recordedAnswers, type ApprovalAnswers, type ApprovalQuestion, type ElicitationAnswer, type ElicitationForm, type FollowUp } from "../harness/questions.ts"
-import { EDIT_TOOL_NAMES, MAX_SESSION_GRANTS, claudeAskGate, claudeEditsControlPath, claudeGrantCovers, claudeSessionGrants, type ClaudeSdkHookCallback, type ClaudeSdkHookMatcher, type ClaudeSessionGrant } from "./claude-permission-gate.ts"
+import { EDIT_TOOL_NAMES, MAX_SESSION_GRANTS, claudeAskGate, claudeEditsControlPath, claudeReadOnlyGate, claudeGrantCovers, claudeSessionGrants, type ClaudeSdkHookCallback, type ClaudeSdkHookMatcher, type ClaudeSessionGrant } from "./claude-permission-gate.ts"
 import { CommandAgentBackendError, type CommandAgentBackendErrorCode } from "./command-agent.ts"
 import { terminateProcessTree } from "./process-tree.ts"
 
@@ -120,6 +120,8 @@ export interface ClaudeSdkQueryOptions {
   /** `false` writes no conversation to disk. */
   readonly persistSession?: boolean
   readonly allowedTools?: readonly string[]
+  /** Removed from the model's tools altogether. */
+  readonly disallowedTools?: readonly string[]
   readonly resume?: string
   /** With `resume`: continue a copy under a new id, leaving the resumed conversation as it was. */
   readonly forkSession?: boolean
@@ -257,12 +259,12 @@ const SDK_PERMISSION_MODE: Readonly<Record<HarnessPermissionMode, SdkPermissionM
 export const CLAUDE_AGENT_SDK = Object.freeze({
   package: SDK_PACKAGE,
   /** Kept equal to package.json's peer range by a test. */
-  range: "^0.3.288",
+  range: "^0.3.347",
   /**
    * The version `runrail sdk install` downloads, with npm's integrity for it
    * (`npm view @anthropic-ai/claude-agent-sdk@<version> dist.integrity`). A test keeps it in `range`.
    */
-  pinned: Object.freeze({ version: "0.3.288", integrity: "sha512-W0axvKSBKC8E1rMvriV8NVMFfNv8uwN3HnJxUiFLJOQcJLp1MDp0SoAugkAKTn3WLx3JnqCxxME6bGvfNJzJoA==" }),
+  pinned: Object.freeze({ version: "0.3.347", integrity: "sha512-EaFgkFe2yIOnDzmDGwBe0CCRvssdMRg2z674/R1H/iHED3yjXQ16rnIR3IX/ReyhRnIGTzHWkJDdwweiuuIAAw==" }),
   npmUrl: "https://www.npmjs.com/package/@anthropic-ai/claude-agent-sdk",
   termsUrl: "https://code.claude.com/docs/en/legal-and-compliance",
 })
@@ -931,14 +933,15 @@ export class ClaudeAgentSdkBackend implements AgentBackend {
       // The person's own settings only: a clone or a pull request's head brings its own
       // `.claude/settings.json` hooks and `.mcp.json` servers, which would run unasked.
       settingSources: Object.freeze(["user"]),
-      allowedTools: Object.freeze([...(this.launch.allowedTools ?? []), ...CLAUDE_SEARCH_TOOL_RULES]),
+      allowedTools: Object.freeze(this.launch.readOnly === true ? [...CLAUDE_SEARCH_TOOL_RULES] : [...(this.launch.allowedTools ?? []), ...CLAUDE_SEARCH_TOOL_RULES]),
+      ...(this.launch.readOnly === true ? { disallowedTools: CLAUDE_READ_ONLY_REFUSED_TOOLS } : {}),
       ...(resume === undefined ? {} : { resume }),
       // The init message reports the copy's id, which replaces the stored one.
       ...(stored?.fork === true ? { forkSession: true } : {}),
       // A rewind continues the copy from the turn it went back to.
       ...(stored?.fork === true && stored.at !== undefined ? { resumeSessionAt: stored.at } : {}),
       includePartialMessages: true,
-      hooks: { PreToolUse: [{ hooks: [this.watchGate(claudeAskGate(permissionMode, this.launch.allowedTools, this.launch.askTools, session.cwd))] }] },
+      hooks: { PreToolUse: [{ hooks: [this.watchGate(this.launch.readOnly === true ? claudeReadOnlyGate() : claudeAskGate(permissionMode, this.launch.allowedTools, this.launch.askTools, session.cwd))] }] },
       canUseTool: (toolName, toolInput, context) => this.canUseTool(toolName, toolInput, context),
       onElicitation: (request, elicitationOptions) => this.elicit(request, elicitationOptions),
       abortController: abort,

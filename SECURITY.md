@@ -148,3 +148,30 @@ The absence of a sandbox is documented behavior, not a vulnerability in itself.
 - `SandboxRegistry` refuses isolation-required requests unless a caller-supplied
   executor advertises `isolated: true`. `createHostingProfile` refuses remote
   profiles without TLS and authentication.
+
+## Security checks
+
+Run `bun install --frozen-lockfile` and `bun run check:security` with Bun and
+Python 3 installed. The command runs the suites in `security-invariants.json`
+and checks their JUnit results. Each named regression must run, pass and make
+at least one assertion. When a boundary changes, update the regression and
+its entry together. Run `bun run typecheck` and `bun test` for the wider suite.
+
+Pull requests, merge groups, main and version tags run the security workflow.
+It also runs weekly. Actionlint checks workflow syntax, zizmor audits actions
+and permissions, and Gitleaks scans the current checkout with redacted output.
+A finding needs investigation. Revoke exposed credentials before cleaning up
+the source. Avoid exceptions covering whole test directories.
+
+Use full commit hashes for external actions and disable checkout credential
+persistence. Dependabot groups monthly version updates with a 14-day cooldown.
+Review new permissions and lockfile changes before merging. CodeQL uses
+security-extended queries. OpenSSF Scorecard sends results to GitHub code
+scanning with public score publication disabled. Review those alerts separately
+from the checks that block release jobs.
+
+The security workflow must pass before a draft release is created. OSV
+checks both `bun.lock` and `launch-video/package-lock.json`. To repeat this
+scan, run `osv-scanner scan source --lockfile=./bun.lock --lockfile=./launch-video/package-lock.json`.
+The launch video uses a separate npm dependency tree. Run `npm ci --ignore-scripts`
+and `npm run typecheck` inside `launch-video` when changing it.

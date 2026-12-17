@@ -36,7 +36,7 @@ describe("workspace policy", () => {
 
 test("credential files beyond .env and keys are never read or diffed", async () => {
   const { isSensitiveWorkspacePath } = await import("../../src/workspace/policy.ts")
-  for (const path of [".npmrc", "pkg/.npmrc", ".netrc", ".git-credentials", ".aws/credentials", "ops/.aws/config", ".ssh/id_ed25519", "id_rsa", "cert.p12", ".config/gcloud/application_default_credentials.json", ".env.local"]) expect([path, isSensitiveWorkspacePath(path)]).toEqual([path, true])
+  for (const path of [".npmrc", "pkg/.npmrc", ".netrc", ".git-credentials", ".aws/credentials", "ops/.aws/config", ".ssh/id_ed25519", "id_rsa", "cert.p12", ".config/gcloud/application_default_credentials.json", ".config/gh/hosts.yml", ".env.local"]) expect([path, isSensitiveWorkspacePath(path)]).toEqual([path, true])
   for (const path of ["src/index.ts", "README.md", "aws/handler.ts", "config/app.json", "docs/env.md"]) expect([path, isSensitiveWorkspacePath(path)]).toEqual([path, false])
 })
 
@@ -123,4 +123,18 @@ test("checkpoint excludes are derived from the sensitive file rules", async () =
   expect(SENSITIVE_IGNORE_PATTERNS).toContain("[cC][rR][eE][dD][eE][nN][tT][iI][aA][lL][sS].[jJ][sS][oO][nN]")
   expect(SENSITIVE_IGNORE_PATTERNS).toContain("**/.[cC][oO][nN][fF][iI][gG]/[gG][cC][lL][oO][uU][dD]/")
   expect(SENSITIVE_IGNORE_PATTERNS).toContain("*.[jJ][kK][sS]")
+})
+
+test("search treats skip and ignore as literal file contents", async () => {
+  const root = await mkdtemp(join(tmpdir(), "runrail-search-"))
+  try {
+    const policy = await createWorkspacePolicy(root)
+    for (const word of ["skip", "ignore"]) {
+      const path = word + ".txt"
+      await writeFile(join(root, path), word)
+      expect(await policy.search(undefined, word)).toEqual([{ path, line: 1, text: word }])
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
 })

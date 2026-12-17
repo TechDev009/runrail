@@ -848,7 +848,7 @@ export class AcpAgentBackend implements AgentBackend {
 
   /** The thread's permission mode, unless the person has since let the agent leave plan mode. */
   private gateMode(): HarnessPermissionMode | undefined {
-    return this.launch.permissionMode === "plan" && this.planLeft ? "ask" : this.launch.permissionMode
+    return this.launch.permissionMode === "plan" && this.planLeft && this.launch.readOnly !== true ? "ask" : this.launch.permissionMode
   }
 
   /**

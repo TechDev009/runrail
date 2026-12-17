@@ -70,7 +70,7 @@ describe("provider settings from other coding tools", () => {
     const token = "connection-import-test-token"
     const server = await startRunrailControlRpcServer({ cwd: home, backend: "native", loadExtensions: false, model: { complete: () => ({ type: "text", text: "done" }) }, authToken: token, connectionImportHome: home, connectionEnvironment: {} })
     try {
-      const health = (await (await fetch(`${server.handle.url}/health`)).json()) as { readonly capabilityStatus: Record<string, string> }
+      const health = (await (await fetch(`${server.handle.url}/health`, { headers: { authorization: `Bearer ${server.handle.token}` } })).json()) as { readonly capabilityStatus: Record<string, string> }
       expect(health.capabilityStatus["connection.import"]).toBe("available")
       const response = await fetch(`${server.handle.url}/rpc`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify({ method: "connection.importable", params: {} }) })
       const body = (await response.json()) as { readonly ok: boolean; readonly result: { readonly candidates: readonly { readonly id: string }[] } }

@@ -3,6 +3,7 @@ export {
   ContextResourceSet,
   createContextAwareModelPort,
   createContextResourceSet,
+  parseRunrailPromptInput,
 } from "./resources.ts"
 export type {
   ContextResource,

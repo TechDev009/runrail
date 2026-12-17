@@ -1,0 +1,32 @@
+[
+  {
+    "id": "control-origin",
+    "file": "test/e2e/control-origin.test.ts",
+    "test": "a browser page or a DNS-rebound name never reaches the control plane, health included"
+  },
+  {
+    "id": "secret-boundary",
+    "file": "test/e2e/control-secret.test.ts",
+    "test": "rejects every malformed or unauthorized secret request without echoing the key"
+  },
+  {
+    "id": "child-authority",
+    "file": "test/unit/security-authority.test.ts",
+    "test": "read child never offers or executes parent writes even with parent approval"
+  },
+  {
+    "id": "storage-containment",
+    "file": "test/unit/security-storage.test.ts",
+    "test": "transcript append, read, recovery, import, and peek refuse symlink files"
+  },
+  {
+    "id": "connector-dns",
+    "file": "test/unit/security-transports.test.ts",
+    "test": "public connectors stop waiting for DNS on timeout or cancellation and reject mixed answers"
+  },
+  {
+    "id": "process-cancellation",
+    "file": "test/unit/security-processes.test.ts",
+    "test": "pre-aborted command model sends no prompt and yields no response"
+  }
+]

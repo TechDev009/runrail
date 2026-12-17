@@ -30,6 +30,9 @@ describe("how long a native approval waits", () => {
       expect(events.some((event) => event.type === "approval.resolved")).toBe(false)
       expect(controller.session.pendingApprovals.map((approval) => approval.id)).toEqual([asked.approvalId])
       jest.useRealTimers()
+      expect(controller.session.hasSessionApprovalRules).toBe(true)
+      await controller.resolveApproval("stale", true, undefined, "session", undefined, undefined, { tool: "run_command", match: "bun test", policy: "allow" })
+      expect(controller.listApprovalRules()).toEqual([])
       await controller.resolveApproval(asked.approvalId, false, "not now")
       await done
       expect(events.find((event) => event.type === "approval.resolved")).toMatchObject({ approvalId: asked.approvalId, approved: false })

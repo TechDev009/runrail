@@ -46,7 +46,7 @@ test("black-box control CLI supports readiness, health, events, cancellation, an
     expect(first.ready).toMatchObject({ type: "control.ready", protocol: 1, apiVersion: "1.0" })
     expect(first.ready.token).not.toHaveLength(0)
 
-    const health = await fetch(`${first.ready.url}/health`)
+    const health = await fetch(`${first.ready.url}/health`, { headers: { authorization: `Bearer ${first.ready.token}` } })
     expect(health.status).toBe(200)
     expect(await health.json()).toMatchObject({ ok: true, protocol: 1, sessionId: "desktop-cli-session", scope: "single-session" })
 
@@ -171,7 +171,7 @@ test("black-box control CLI reports configurable and enabled desktop capabilitie
       "--port", "0",
       "--json",
     ])
-    const health = await fetch(`${control.ready.url}/health`)
+    const health = await fetch(`${control.ready.url}/health`, { headers: { authorization: `Bearer ${control.ready.token}` } })
     const healthBody = await health.json()
     expect(healthBody).toMatchObject({
       capabilityStatus: {

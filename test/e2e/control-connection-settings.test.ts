@@ -51,7 +51,7 @@ const shellAccount = { accountId: "conn-router", provider: "openrouter", label: 
 describe("connection settings over control", () => {
   test("advertises the capabilities; nothing is connected until someone adds it", async () => {
     const { running } = await start()
-    const health = await (await fetch(`${running.handle.url}/health`)).json() as { capabilities: string[] }
+    const health = await (await fetch(`${running.handle.url}/health`, { headers: { authorization: `Bearer ${running.handle.token}` } })).json() as { capabilities: string[] }
     expect(health.capabilities).toEqual(expect.arrayContaining(["connection.settings", "connection.tools"]))
     expect(await rpc(running, "connection.list")).toMatchObject({ status: 200, result: { connections: [] } })
     for (const method of ["connection.list", "connection.update", "connection.setDefault", "connection.addTool", "connection.removeTool"]) {

@@ -1,5 +1,9 @@
+import dns from "node:dns/promises"
+import { request as httpRequest } from "node:http"
+import { request as httpsRequest } from "node:https"
 import { isIP } from "node:net"
-import { fetchCheckingRedirects, RedirectRefusedError, sameOrigin } from "../net/redirect.ts"
+import { Readable } from "node:stream"
+import { fetchCheckingRedirects, isPrivateHost, RedirectRefusedError, sameOrigin } from "../net/redirect.ts"
 import { ConnectorError, type ConnectorAction, type ConnectorDefinition, type ConnectorDescriptor } from "./registry.ts"
 
 export type ConnectorCredentialReference =
@@ -176,7 +180,10 @@ async function executeAction(options: NormalizedHttpOptions, action: ConnectorHt
       let response: Response
       try {
         // A connector's API never sends its key on to another address.
-        response = await fetchCheckingRedirects(url, { method, headers, ...(body === undefined ? {} : { body }), signal: requestSignal }, sameOrigin)
+        // Un-allowlisted remote hosts also resolve and pin a non-private IP to prevent DNS rebinding.
+        const pinPublic = options.allowedHosts === undefined && !isLoopback(options.endpoint.hostname)
+        const customFetch = pinPublic ? await createPinnedPublicFetch(options.endpoint.hostname, requestSignal) : undefined
+        response = await fetchCheckingRedirects(url, { method, headers, ...(body === undefined ? {} : { body }), signal: requestSignal }, sameOrigin, customFetch === undefined ? {} : { fetch: customFetch })
       } catch (error) {
         if (error instanceof RedirectRefusedError) throw new ConnectorError("CONNECTOR_FAILED", "the service redirected to another address")
         throw error
@@ -304,6 +311,8 @@ function normalizeEndpoint(input: string, allowRemote: boolean, allowInsecureRem
   if (allowInsecureRemote && !allowRemote && !loopback) throw new ConnectorError("CONNECTOR_INVALID", "insecure remote connector endpoints require remote opt-in")
   if (allowedHosts !== undefined) {
     if (!Array.isArray(allowedHosts) || allowedHosts.length > 64 || allowedHosts.some((host) => typeof host !== "string" || host.length === 0 || host.length > 256) || !allowedHosts.includes(endpoint.hostname)) throw new ConnectorError("CONNECTOR_INVALID", "connector endpoint host is not allowlisted")
+  } else if (!loopback && isPrivateHost(endpoint.hostname)) {
+    throw new ConnectorError("CONNECTOR_INVALID", "connector endpoint cannot target private or link-local hosts without an explicit allowlist")
   }
   return endpoint
 }
@@ -471,6 +480,100 @@ function validCapability(value: unknown): value is string {
 function bounded(value: number, min: number, max: number, name: string): number {
   if (!Number.isSafeInteger(value) || value < min || value > max) throw new ConnectorError("CONNECTOR_LIMIT", `connector ${name} is invalid`)
   return value
+}
+
+async function resolvePublicHost(hostname: string, signal: AbortSignal) {
+  signal.throwIfAborted()
+  const records = dns.lookup(hostname, { all: true, verbatim: true })
+  // The system resolver cannot be cancelled. Stop waiting without starting a late request.
+  const { promise, reject } = Promise.withResolvers<never>()
+  const abort = (): void => reject(signal.reason)
+  signal.addEventListener("abort", abort, { once: true })
+  try {
+    return await Promise.race([records, promise])
+  } finally {
+    signal.removeEventListener("abort", abort)
+  }
+}
+
+async function createPinnedPublicFetch(hostname: string, signal: AbortSignal): Promise<(input: string, init: RequestInit) => Promise<Response>> {
+  const cleanHost = hostname.replace(/^\[|\]$/g, "")
+  let pinned: { readonly address: string; readonly family: number }
+  const literal = isIP(cleanHost)
+  if (literal !== 0) {
+    if (isPrivateHost(cleanHost)) throw new ConnectorError("CONNECTOR_INVALID", "connector endpoint cannot target private or link-local hosts without an explicit allowlist")
+    pinned = { address: cleanHost, family: literal }
+  } else {
+    let records: readonly { readonly address: string; readonly family: number }[]
+    try {
+      records = await resolvePublicHost(cleanHost, signal)
+    } catch {
+      signal.throwIfAborted()
+      throw new ConnectorError("CONNECTOR_TRANSPORT", "connector endpoint hostname could not be resolved")
+    }
+    if (records.length === 0 || records.some((record) => isPrivateHost(record.address))) {
+      throw new ConnectorError("CONNECTOR_INVALID", "connector endpoint resolves to a private or link-local address without an explicit allowlist")
+    }
+    pinned = records[0]!
+  }
+  return (input: string, init: RequestInit): Promise<Response> => new Promise((resolve, reject) => {
+    init.signal?.throwIfAborted()
+    const target = new URL(input)
+    const isHttps = target.protocol === "https:"
+    const requester = isHttps ? httpsRequest : httpRequest
+    const headers = new Headers(init.headers)
+    const headerRecord: Record<string, string> = {}
+    headers.forEach((value, key) => { headerRecord[key] = value })
+    const method = (init.method ?? "GET").toUpperCase()
+    const req = requester(
+      {
+        protocol: target.protocol,
+        hostname: cleanHost,
+        agent: false,
+        port: target.port.length > 0 ? Number(target.port) : isHttps ? 443 : 80,
+        path: `${target.pathname}${target.search}`,
+        method,
+        headers: headerRecord,
+        ...(isHttps && literal === 0 ? { servername: cleanHost } : {}),
+        lookup: (_host, opts, cb) => {
+          if (typeof opts === "object" && opts !== null && opts.all === true) {
+            cb(null, [{ address: pinned.address, family: pinned.family }])
+          } else {
+            cb(null, pinned.address, pinned.family)
+          }
+        },
+      },
+      (res) => {
+        const status = res.statusCode ?? 502
+        const responseHeaders = new Headers()
+        for (const [key, value] of Object.entries(res.headers)) {
+          if (Array.isArray(value)) for (const entry of value) responseHeaders.append(key, entry)
+          else if (value !== undefined) responseHeaders.set(key, value)
+        }
+        const hasBody = method !== "HEAD" && status !== 204 && status !== 205 && status !== 304
+        if (!hasBody) res.resume()
+        try {
+          resolve(new Response(hasBody ? (Readable.toWeb(res) as unknown as ReadableStream) : null, { status, headers: responseHeaders }))
+        } catch (error) {
+          res.destroy()
+          reject(error)
+        }
+      },
+    )
+    req.on("error", reject)
+    const signal = init.signal
+    const onAbort = (): void => {
+      reject(signal?.reason)
+      req.destroy()
+    }
+    if (signal !== undefined && signal !== null) {
+      if (signal.aborted) { onAbort(); return }
+      signal.addEventListener("abort", onAbort, { once: true })
+      req.on("close", () => signal.removeEventListener("abort", onAbort))
+    }
+    if (typeof init.body === "string" || init.body instanceof Uint8Array) req.end(init.body)
+    else req.end()
+  })
 }
 
 function isLoopback(hostname: string): boolean {

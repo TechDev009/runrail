@@ -168,7 +168,7 @@ describe("control sign-in", () => {
     try {
       const { value: replies, output } = await capturingConsole(async () => {
         const seen: Reply[] = []
-        const health = await (await fetch(`${f.running.handle.url}/health`)).json() as { capabilities: string[]; capabilityStatus: Record<string, string> }
+        const health = await (await fetch(`${f.running.handle.url}/health`, { headers: { authorization: `Bearer ${f.running.handle.token}` } })).json() as { capabilities: string[]; capabilityStatus: Record<string, string> }
         expect(health.capabilities).toContain("auth.signin")
         expect(health.capabilityStatus["auth.signin"]).toBe("available")
 
@@ -401,7 +401,7 @@ describe("control sign-in", () => {
   test("without a vault there is no sign-in; with a vault and no sign-ins, sign-out still works", async () => {
     const bare = await fixture({ vault: "none" })
     try {
-      const health = await (await fetch(`${bare.running.handle.url}/health`)).json() as { capabilityStatus: Record<string, string> }
+      const health = await (await fetch(`${bare.running.handle.url}/health`, { headers: { authorization: `Bearer ${bare.running.handle.token}` } })).json() as { capabilityStatus: Record<string, string> }
       expect(health.capabilityStatus["auth.signin"]).toBe("configurable")
       for (const [method, params] of [["auth.flows", {}], ["auth.login.start", { flow: "chatgpt" }], ["auth.login.status", { loginId: "login-00000000-0000-0000-0000-000000000000" }], ["auth.login.cancel", { loginId: "login-00000000-0000-0000-0000-000000000000" }], ["auth.logout", { accountId: "any" }]] as const) {
         const reply = await rpc(bare.running, method, params)
@@ -416,7 +416,7 @@ describe("control sign-in", () => {
 
     const empty = await fixture({ vault: new MemoryCredentialVault(), flows: [] })
     try {
-      const health = await (await fetch(`${empty.running.handle.url}/health`)).json() as { capabilityStatus: Record<string, string> }
+      const health = await (await fetch(`${empty.running.handle.url}/health`, { headers: { authorization: `Bearer ${empty.running.handle.token}` } })).json() as { capabilityStatus: Record<string, string> }
       expect(health.capabilityStatus["auth.signin"]).toBe("configurable")
       expect((await rpc(empty.running, "auth.flows")).body.result).toEqual([])
       expect((await rpc(empty.running, "auth.login.start", { flow: "chatgpt" })).code).toBe("AUTH_FLOW_UNKNOWN")

@@ -40,7 +40,7 @@ async function start() {
 
 test("a background command is listed, read, and stopped with its process", async () => {
   const { running, rpc, marker } = await start()
-  const health = await (await fetch(`${running.handle.url}/health`)).json() as { capabilities: string[]; capabilityStatus: Record<string, string> }
+  const health = await (await fetch(`${running.handle.url}/health`, { headers: { authorization: `Bearer ${running.handle.token}` } })).json() as { capabilities: string[]; capabilityStatus: Record<string, string> }
   expect(health.capabilities).toContain("background")
   expect(health.capabilityStatus.background).toBe("available")
 

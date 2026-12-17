@@ -4,6 +4,39 @@ All notable changes to Runrail will be documented here.
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-17
+
+- Add Code Mode: a TypeScript script runs in an isolated Bun worker with no
+  network or file access of its own, a 5 second and 128 MB limit, and at most
+  64 calls back to the host, each size limited. Failures return a typed
+  `CODEMODE_*` error. The worker's environment is filtered, its stderr is
+  drained, and the SDK guards against secrets passing through it.
+
+- Native sessions support temporary approval rules through the control API.
+  Clients can list and revoke them during a session.
+
+- Clients that read capabilities or other details from `GET /health` now need
+  a bearer token, including on loopback. Unauthenticated health checks still
+  return `{ "ok": true }`.
+- Remote HTTP connectors without an explicit host allowlist check resolved
+  addresses and connect to a verified public address.
+- Workspace search reads files in parallel and includes files whose entire
+  contents are `skip` or `ignore`.
+- The Claude Agent SDK installer now verifies and loads version 0.3.347.
+
+- A pull request trigger starts one run per head commit: a push to a watched
+  pull request runs once more, the same commit never runs twice. It leaves
+  drafts alone until they are ready, skips pull requests over 4,000 changed
+  lines, and starts at most six runs an hour per workflow. Each skipped pull
+  request is listed with its reason in the workflow's stored watch.
+- A workflow's agent step can be marked `readOnly`: its turn then always runs
+  in the tool's plan mode, whatever access the step names, so text from outside
+  such as a pull request cannot make it edit files or run commands. Beyond plan
+  mode, Claude Code refuses every call outside its read tools (commands, edits,
+  fetches, MCP servers), over the person's own allow rules, and never reads a
+  credential file; Runrail's own loop drops its connectors and servers. Codex
+  keeps its read-only sandbox, which has no network.
+
 ## [0.4.1] - 2026-11-05
 
 - Version bump to match Runrail Desktop 0.4.1. No engine changes.

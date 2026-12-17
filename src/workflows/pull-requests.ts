@@ -8,12 +8,14 @@ export function pullRequestRef(value: unknown): PullRequestRef[] {
   if (typeof item.number !== "number" || !Number.isSafeInteger(item.number) || item.number < 1) return []
   const title = typeof item.title === "string" ? item.title.replace(/[\r\n]+/g, " ").slice(0, 200) : undefined
   const url = typeof item.url === "string" && /^https:\/\/[^\s]{1,500}$/.test(item.url) ? item.url : undefined
-  return [{ number: item.number, ...(title === undefined ? {} : { title }), ...(url === undefined ? {} : { url }) }]
+  const head = typeof item.headRefOid === "string" && /^[0-9a-f]{40,64}$/.test(item.headRefOid) ? item.headRefOid : undefined
+  const lines = [item.additions, item.deletions].every((value) => typeof value === "number" && Number.isFinite(value) && value >= 0) ? (item.additions as number) + (item.deletions as number) : undefined
+  return [{ number: item.number, ...(title === undefined ? {} : { title }), ...(url === undefined ? {} : { url }), ...(head === undefined ? {} : { head }), ...(item.isDraft === true ? { draft: true } : {}), ...(lines === undefined ? {} : { changed: lines }) }]
 }
 
 /** The open pull requests a PR trigger watches, through the GitHub CLI at `gh`. */
 export async function watchedPullRequests(gh: string, root: string, trigger: "pr-review-requested" | "pr-opened"): Promise<readonly PullRequestRef[]> {
-  const args = ["pr", "list", "--state", "open", "--json", "number,title,url", "--limit", "20", ...(trigger === "pr-review-requested" ? ["--search", "user-review-requested:@me"] : [])]
+  const args = ["pr", "list", "--state", "open", "--json", "number,title,url,headRefOid,isDraft,additions,deletions", "--limit", "20", ...(trigger === "pr-review-requested" ? ["--search", "user-review-requested:@me"] : [])]
   const listed = JSON.parse((await runGitHubCli({ command: gh, cwd: root }, args, { maxOutput: 1024 * 1024 })).text) as unknown
   return Array.isArray(listed) ? listed.flatMap((entry: unknown) => pullRequestRef(entry)) : []
 }

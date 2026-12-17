@@ -36,6 +36,8 @@ export interface ProviderEndpointPolicy {
   readonly allowInsecureRemote?: boolean
   readonly allowedHosts?: readonly string[]
   readonly timeoutMs?: number
+  /** Maximum time between parsed SSE events; transport keepalives do not extend it. */
+  readonly streamIdleTimeoutMs?: number
   readonly maxRequestBytes?: number
   readonly maxResponseBytes?: number
   readonly maxStreamBytes?: number
@@ -46,6 +48,7 @@ export interface ProviderEndpointPolicy {
 
 export interface ProviderLimits {
   readonly timeoutMs: number
+  readonly streamIdleTimeoutMs: number
   readonly maxRequestBytes: number
   readonly maxResponseBytes: number
   readonly maxStreamBytes: number
@@ -121,6 +124,8 @@ export interface ProviderModelOptions {
   readonly onNotice?: (notice: ProviderNotice) => void
   readonly maxOutputTokens?: number
   readonly timeoutMs?: number
+  /** Maximum time between parsed SSE events; defaults to `timeoutMs`. */
+  readonly streamIdleTimeoutMs?: number
   readonly maxRequestBytes?: number
   readonly maxResponseBytes?: number
   readonly maxStreamBytes?: number

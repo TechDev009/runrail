@@ -1,6 +1,7 @@
 export {
   AgentProfileRegistry,
   AgentRegistryError,
+  DEFAULT_SUBAGENT_TIMEOUT_MS,
   MultiAgentCoordinator,
   createAgentHandoff,
   createRunrailSessionAgentExecutor,

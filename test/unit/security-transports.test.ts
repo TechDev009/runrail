@@ -1,4 +1,5 @@
-import { expect, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
+import dns from "node:dns/promises"
 import { createHttpConnector } from "../../src/connectors/http.ts"
 import { createConnectorRegistry } from "../../src/connectors/registry.ts"
 import { SandboxRegistry, type SandboxDescriptor } from "../../src/sandbox/index.ts"
@@ -62,4 +63,29 @@ test("auth doctor distinguishes vault failure from invalid account", async () =>
   const result = await runAuthDoctor({ connectionId: "fixture", json: true }, { accounts, credentialResolver: { resolve: async () => { throw new CredentialStoreError("VAULT_TIMEOUT") } }, out: (value) => output.push(value), note: (value) => output.push(value) })
   expect(result).toBe(1)
   expect(JSON.parse(output[0]!)).toMatchObject({ status: "failed", code: "ACCOUNT_CREDENTIALS_UNAVAILABLE" })
+})
+
+test("public connectors stop waiting for DNS on timeout or cancellation and reject mixed answers", async () => {
+  const resolver: { lookup: (hostname: string, options: { all: true }) => Promise<readonly { address: string; family: number }[]> } = dns
+  const lookup = spyOn(resolver, "lookup").mockImplementation(() => new Promise<never>(() => {}))
+  try {
+    const connector = createHttpConnector({
+      descriptor: { id: "fixture", version: "1", capabilities: ["connector.read"] },
+      endpoint: "https://fixture.example", allowRemote: true, timeoutMs: 50,
+      actions: [{ name: "read", description: "read", kind: "read", capabilities: ["connector.read"], path: "/read" }],
+    })
+    const registry = createConnectorRegistry([connector])
+    const controller = new AbortController()
+    const read = () => registry.invoke("fixture", "read", {}, context(controller.signal))
+    await expect(read()).rejects.toMatchObject({ code: "CONNECTOR_TIMEOUT" })
+    lookup.mockResolvedValueOnce([{ address: "203.0.113.8", family: 4 }, { address: "10.0.0.1", family: 4 }])
+    await expect(read()).rejects.toMatchObject({ code: "CONNECTOR_INVALID" })
+    const pending = read()
+    await Bun.sleep(0)
+    expect(lookup).toHaveBeenCalledTimes(3)
+    controller.abort()
+    await expect(pending).rejects.toMatchObject({ code: "CONNECTOR_CANCELLED" })
+  } finally {
+    lookup.mockRestore()
+  }
 })

@@ -53,6 +53,30 @@ describe("bounded multi-agent runtime", () => {
     expect(result).toMatchObject({ ok: false, attempts: 3, errorCode: "AGENT_TIMEOUT" })
   })
 
+  test("applies a bounded default timeout when a child omits one", async () => {
+    const coordinator = new MultiAgentCoordinator({
+      cwd: "/tmp",
+      profiles: [{ id: "reader", role: "reader", capabilities: ["read"] }],
+      executor: { run: () => new Promise(() => undefined) },
+      defaultTimeoutMs: 10,
+    })
+
+    await expect(coordinator.run({ id: "hung", profile: "reader", prompt: "read" })).resolves.toMatchObject({ ok: false, errorCode: "AGENT_TIMEOUT" })
+  })
+
+  test("propagates reasoning effort to child execution", async () => {
+    let seen: unknown
+    const coordinator = new MultiAgentCoordinator({
+      cwd: "/tmp",
+      profiles: [{ id: "analyst", role: "analyst", capabilities: [] }],
+      executor: { run: async ({ spec }) => { seen = (spec as typeof spec & { thinking?: unknown }).thinking; return { output: "ok" } } },
+      thinking: "high",
+    })
+
+    await coordinator.run({ id: "thinking", profile: "analyst", prompt: "reason" })
+    expect(seen).toBe("high")
+  })
+
   test("fails closed on capabilities and cancellation", async () => {
     const coordinator = new MultiAgentCoordinator({
       cwd: "/tmp",

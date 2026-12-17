@@ -81,9 +81,11 @@ describe("compaction through the controller", () => {
 
   test("the tool's own failures reach the caller in Runrail's words; bad counts are refused", async () => {
     let failure: unknown = new CommandAgentBackendError("COMMAND_AGENT_TIMEOUT", "Claude Code did not finish compacting")
+    let invalidGrowth = false
     const controller = await controllerFor(toolBackend({
       compact: async (sessionId, reason) => {
         if (failure !== undefined) throw failure
+        if (invalidGrowth) return { ...compactedEvent(sessionId, reason), before: 100, after: 101 }
         return { ...compactedEvent(sessionId, reason), after: -1 }
       },
     }))
@@ -91,6 +93,8 @@ describe("compaction through the controller", () => {
     failure = new CommandAgentBackendError("COMMAND_AGENT_INVALID", "the conversation has nothing to compact yet")
     await expect(controller.compact()).rejects.toMatchObject({ code: "SESSION_COMPACT_FAILED", message: "the conversation has nothing to compact yet" })
     failure = undefined
+    await expect(controller.compact()).rejects.toMatchObject({ code: "SESSION_COMPACT_INVALID" })
+    invalidGrowth = true
     await expect(controller.compact()).rejects.toMatchObject({ code: "SESSION_COMPACT_INVALID" })
     // A failed compaction leaves the controller free for the next turn.
     expect(controller.snapshot().active).toBe(false)
@@ -124,7 +128,7 @@ describe("compaction and usage over the control RPC", () => {
   test("the contract offers compaction where the backend has it, and the RPCs answer", async () => {
     const usage: RunrailUsageReading = { context: { usedTokens: 120, windowTokens: 1000, estimated: true }, plan: { type: "plan.limits", source: "claude-code", windows: [{ id: "five-hour", usedPercent: 12 }] } }
     const { running, rpc } = await serverFor(toolBackend({ compact: async (sessionId, reason) => compactedEvent(sessionId, reason), usage }))
-    const health = await (await fetch(`${running.handle.url}/health`)).json() as { capabilities: string[]; capabilityStatus: Record<string, string> }
+    const health = await (await fetch(`${running.handle.url}/health`, { headers: { authorization: `Bearer ${running.handle.token}` } })).json() as { capabilities: string[]; capabilityStatus: Record<string, string> }
     expect(health.capabilities).toEqual(expect.arrayContaining(["session.compact", "session.usage"]))
     expect(health.capabilityStatus["session.compact"]).toBe("available")
     expect(health.capabilityStatus["session.usage"]).toBe("available")

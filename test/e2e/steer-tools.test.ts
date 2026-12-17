@@ -198,3 +198,27 @@ describe("steering Codex through its own turn/steer", () => {
     expect(await queued).toBeInstanceOf(Error)
   })
 })
+
+test("Codex applies each turn's model and effort on the same app-server thread", async () => {
+  const cwd = await tempDir("codex-turn")
+  const running = await startRunrailControlRpcServer({
+    cwd, backend: "codex", authToken: token, loadExtensions: false,
+    harnessCommand: process.execPath, harnessArgs: [fixture, "echo"], harnessProtocol: "app-server",
+  })
+  cleanup.push(() => running.handle.stop())
+  async function rpc(method: string, params: Record<string, unknown> = {}) {
+    const response = await fetch(`${running.handle.url}/rpc`, {
+      method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({ method, params }),
+    })
+    return response.json()
+  }
+  expect(await rpc("control.describe")).toMatchObject({ result: { capabilityStatus: { "turn.codex": "available" } } })
+  expect(await rpc("turn.enqueue", { message: "invalid", codex: { thinking: "invalid" } })).toMatchObject({ error: { code: "CONTROL_INVALID_INPUT" } })
+  for (const [model, thinking] of [["fixture-a", "low"], ["fixture-b", "high"], ["fixture-b", "medium"], [null, "high"]] as const) {
+    const answer = await rpc("turn.enqueue", { message: "run", codex: { model, thinking } })
+    expect(answer).toMatchObject({ result: { events: expect.arrayContaining([
+      expect.objectContaining({ type: "assistant.message", text: expect.stringContaining(JSON.stringify({ threadId: "fixture-codex-thread", model: model ?? "fixture-default", effort: thinking })) }),
+    ]) } })
+  }
+})

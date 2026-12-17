@@ -99,10 +99,11 @@ surfaces.
 
 ### `GET /health`
 
-`/health` is an unauthenticated liveness and contract-discovery endpoint. It
-returns `ok: true` plus the same protocol, version, scope, capabilities, and
-bounded limits advertised by `control.ready`. It does not return the bearer
-token or workspace paths.
+On both loopback and remote connections, a liveness probe without a valid
+bearer token returns only `{"ok":true}`. Send `Authorization: Bearer <token>`
+to also receive the live contract, including protocol, version, scope,
+capabilities, capability status and bounded limits. The response omits the
+bearer token and workspace paths.
 
 ### `POST /rpc`
 
@@ -164,6 +165,12 @@ Important control method families include:
   16 KiB, with no live frames and the rest counted in `omittedEvents` and
   `omittedLive`, so the turn's outcome is still there. A key whose first call
   failed may be used again.
+- When `turn.codex` is available, `turn.enqueue` accepts a `codex` object
+  alongside `message`, for example `{"model":"gpt-5","thinking":"high"}`.
+  Each turn applies its settings when it reaches the front of the queue.
+  Omit a field to keep its current setting. Set `model` to `null` to use the
+  connection's first allowed model or Codex's default. Model restrictions
+  on the current connection still apply.
 - `approval.resolve` with `approvalId`, `approved`, optional `reason`, and
   optional `scope` (`once`, the default, or `session`; capability
   `approval.scope`). `session` also covers the rest of the session on a route
@@ -891,7 +898,7 @@ directory and may expire old cursors with `NATIVE_CURSOR_EXPIRED`.
 
 Use this reconciliation algorithm after connect, reconnect, or engine restart:
 
-1. Call `/health`, then `control.describe`. Verify protocol, project, and
+1. Call `/health` with bearer authentication, then `control.describe`. Verify protocol, project, and
    session scope before sending commands.
 2. Call `task.list` for the reported project. Do not use a caller-supplied
    project ID from another scope.
@@ -1450,7 +1457,7 @@ The desktop integration thread should:
 1. Spawn `control` with stable workspace, session directory, and session ID.
 2. Parse only the first stdout JSON line as `control.ready`; keep token memory
    only and attach it as a bearer header.
-3. Check `/health` and `control.describe` before optional feature use.
+3. Check authenticated `/health` and `control.describe` before optional feature use.
 4. Use `task.*` plus durable cursors for reconciliation; use `/events` only for
    low-latency live UI updates.
 5. On disconnect, stop consuming the old stream, reconnect, and run the

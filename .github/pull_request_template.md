@@ -9,6 +9,7 @@
 ## Verification
 
 - [ ] `bun run typecheck`
+- [ ] `bun run check:security`
 - [ ] `bun test`
 - [ ] `bun run test:packed`, if package boundaries or published imports changed
 - [ ] CHANGELOG.md, docs/cli.md, and docs/feature-status.md updated where behavior changed

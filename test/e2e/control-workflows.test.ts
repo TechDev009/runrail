@@ -51,7 +51,7 @@ async function start(home: string) {
     })
     return { status: response.status, body: await response.json() }
   }
-  const health = (await (await fetch(`${running.handle.url}/health`)).json()) as { capabilityStatus: Record<string, string> }
+  const health = (await (await fetch(`${running.handle.url}/health`, { headers: { authorization: `Bearer ${running.handle.token}` } })).json()) as { capabilityStatus: Record<string, string> }
   // The engine names its project by its real path (`/tmp` is `/private/tmp` on macOS).
   return { rpc, health, repo: await realpath(repo) }
 }

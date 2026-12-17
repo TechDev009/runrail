@@ -71,6 +71,7 @@ export function normalizeProviderEndpoint(policy: ProviderEndpointPolicy): { rea
   }
   const limits: ProviderLimits = Object.freeze({
     timeoutMs: bound(policy.timeoutMs ?? 120_000, 1, 120_000, "timeout"),
+    streamIdleTimeoutMs: bound(policy.streamIdleTimeoutMs ?? policy.timeoutMs ?? 120_000, 1, 120_000, "stream idle timeout"),
     maxRequestBytes: bound(policy.maxRequestBytes ?? 4 * 1024 * 1024, 1, 16 * 1024 * 1024, "request"),
     maxResponseBytes: bound(policy.maxResponseBytes ?? 4 * 1024 * 1024, 1, 16 * 1024 * 1024, "response"),
     maxStreamBytes: bound(policy.maxStreamBytes ?? 16 * 1024 * 1024, 1, 64 * 1024 * 1024, "stream"),

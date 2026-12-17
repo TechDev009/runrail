@@ -78,6 +78,10 @@ for await (const line of input) {
     emit({ id: value.id, result: { ordinaryUsageAllowed: true, rateLimits, rateLimitsByLimitId: null, rateLimitResetCredits: null, accountId: "fixture-account", rateLimitUpsell: null } })
     continue
   }
+  if (method === "config/read" && mode === "echo") {
+    emit({ id: value.id, result: { config: { model: "fixture-default" } } })
+    continue
+  }
   if (method === "config/read" && mode === "limits") {
     emit({ id: value.id, result: { config: { model_auto_compact_token_limit: 800 }, origins: {} } })
     continue

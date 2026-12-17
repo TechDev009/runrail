@@ -7,7 +7,7 @@ import { createEnvironmentCredentialResolver, parseCredentialReference } from ".
 import { decodeSse } from "./sse.ts"
 import { resolveProviderTarget, type ProviderTarget } from "./presets.ts"
 import type { ProviderContentModelPort, ProviderModelAdapter, ProviderModelOptions, ProviderModelPort, ProviderModelUsage } from "./types.ts"
-import { toolInputSchema } from "../tools/schemas.ts"
+import { modelToolDescriptions, toolInputSchema } from "../tools/schemas.ts"
 import { ConversationWindow, SHORTENED_TOOL_RESULT, ToolCallMemory, conversationChars, restoredToolCall, shortenText, shortenToolInput, toolResultText, type ConversationEntry, type RestoredToolCall } from "./tool-history.ts"
 
 /**
@@ -65,7 +65,7 @@ export function createAnthropicModelPort(options: ProviderModelOptions & { reado
 function createPort(options: ProviderModelOptions & { readonly thinking?: ThinkingLevel }, learned: AnthropicLearned): ProviderModelPort & ProviderContentModelPort {
   validateAnthropicOptions(options)
   const target = anthropicTarget(options)
-  const client = createProviderHttpClient({ baseUrl: target.endpoint, allowRemote: options.allowRemote === true, allowInsecureRemote: options.allowInsecureRemote, allowedHosts: options.allowedHosts, timeoutMs: options.timeoutMs, maxRequestBytes: options.maxRequestBytes, maxResponseBytes: options.maxResponseBytes, maxStreamBytes: options.maxStreamBytes, maxEvents: options.maxEvents, maxRetries: options.maxRetries, retryDelayMs: options.retryDelayMs })
+  const client = createProviderHttpClient({ baseUrl: target.endpoint, allowRemote: options.allowRemote === true, allowInsecureRemote: options.allowInsecureRemote, allowedHosts: options.allowedHosts, timeoutMs: options.timeoutMs, streamIdleTimeoutMs: options.streamIdleTimeoutMs, maxRequestBytes: options.maxRequestBytes, maxResponseBytes: options.maxResponseBytes, maxStreamBytes: options.maxStreamBytes, maxEvents: options.maxEvents, maxRetries: options.maxRetries, retryDelayMs: options.retryDelayMs })
   const resolver = options.credentialResolver ?? createEnvironmentCredentialResolver()
   const calls = new ToolCallMemory<AnthropicBlocks>()
   const window = new ConversationWindow(conversationChars(options.descriptor?.contextTokens ?? 200_000))
@@ -152,7 +152,7 @@ async function* completeAnthropic(client: ProviderHttpClient, resolver: { resolv
   let stopReason: string | undefined
   // A message ends with message_stop; a stream that stops before it was cut off.
   let stopped = false
-  for await (const event of decodeSse(response.body, { maxEvents: client.limits.maxEvents, maxStreamBytes: client.limits.maxStreamBytes, signal: request.signal })) {
+  for await (const event of decodeSse(response.body, { maxEvents: client.limits.maxEvents, maxStreamBytes: client.limits.maxStreamBytes, idleTimeoutMs: client.limits.streamIdleTimeoutMs, signal: request.signal })) {
     if (event.done) break
     let value: unknown
     try { value = JSON.parse(event.data) as unknown } catch { throw new ProviderError("PROVIDER_RESPONSE_INVALID", "Anthropic SSE event is invalid") }
@@ -285,7 +285,8 @@ function buildAnthropicBody(options: ProviderModelOptions & { readonly thinking?
       else messages.push({ role: "assistant", content: blocks }, { role: "user", content: [{ type: "tool_result", tool_use_id: call.id, content: result }] })
     }
   }
-  const tools: Record<string, unknown>[] = request.tools.map((tool) => ({ name: tool.name, description: tool.description, input_schema: toolInputSchema(tool.name) }))
+  const descriptions = modelToolDescriptions(request.tools.map((tool) => tool.description))
+  const tools: Record<string, unknown>[] = request.tools.map((tool, index) => ({ name: tool.name, description: descriptions[index], input_schema: toolInputSchema(tool.name) }))
   const system = typeof request.system === "string" && request.system.length > 0 ? request.system : undefined
   if (attempt.cache) {
     // The tool list comes before the instructions in what is cached, so one mark covers both.

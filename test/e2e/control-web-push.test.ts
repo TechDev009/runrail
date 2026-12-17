@@ -47,7 +47,7 @@ describe("push", () => {
       }) as typeof fetch,
     })
     cleanup.push(() => running.handle.stop())
-    const health = (await (await fetch(`${running.handle.url}/health`)).json()) as { capabilityStatus: Record<string, string> }
+    const health = (await (await fetch(`${running.handle.url}/health`, { headers: { authorization: `Bearer ${running.handle.token}` } })).json()) as { capabilityStatus: Record<string, string> }
     expect(health.capabilityStatus.push).toBe("available")
 
     const first = await rpc(running, "push.vapid")

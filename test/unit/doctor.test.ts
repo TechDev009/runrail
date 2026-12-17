@@ -68,8 +68,8 @@ test("without git or Claude Code, git warns and the SDK is not mentioned as a pr
 })
 
 test("a missing SDK says how to install it; one not downloaded yet names the command, or says the desktop waits for a yes", async () => {
-  const missing = (await runDoctor(options({ agentSdkInstallCommand: "bun add -g @anthropic-ai/claude-agent-sdk@^0.3.288" }))).find((check) => check.name === "Claude Agent SDK")
-  expect(missing?.detail).toContain("cannot ask before tools. Install it with: bun add -g @anthropic-ai/claude-agent-sdk@^0.3.288 (https://www.npmjs.com/package/@anthropic-ai/claude-agent-sdk)")
+  const missing = (await runDoctor(options({ agentSdkInstallCommand: "bun add -g @anthropic-ai/claude-agent-sdk@^0.3.347" }))).find((check) => check.name === "Claude Agent SDK")
+  expect(missing?.detail).toContain("cannot ask before tools. Install it with: bun add -g @anthropic-ai/claude-agent-sdk@^0.3.347 (https://www.npmjs.com/package/@anthropic-ai/claude-agent-sdk)")
   const waiting = (await runDoctor(options({ agentSdk: () => "installable" }))).find((check) => check.name === "Claude Agent SDK")
   expect(waiting).toEqual({ name: "Claude Agent SDK", level: "warn", detail: "not downloaded yet; Runrail Desktop downloads it when you allow it" })
   const command = (await runDoctor(options({ agentSdk: () => "installable", agentSdkDownloadCommand: "runrail sdk install" }))).find((check) => check.name === "Claude Agent SDK")

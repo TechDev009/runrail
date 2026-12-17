@@ -9,6 +9,9 @@ import { createHash } from "node:crypto"
 import { relative, resolve, sep } from "node:path"
 import { createRunrailSession } from "../session.ts"
 import type { RunrailSessionOptions } from "../session.ts"
+import { isThinkingLevel, type ThinkingLevel } from "../model/catalog.ts"
+
+export const DEFAULT_SUBAGENT_TIMEOUT_MS = 120_000
 
 export interface RunrailAgentProfile {
   readonly id: string
@@ -17,6 +20,7 @@ export interface RunrailAgentProfile {
   readonly capabilities: readonly string[]
   readonly maxDepth?: number
   readonly timeoutMs?: number
+  readonly thinking?: ThinkingLevel
 }
 
 export type RunrailAgentRunStatus = "queued" | "running" | "completed" | "failed" | "cancelled"
@@ -41,6 +45,7 @@ export interface RunrailAgentTask {
   readonly requiredCapabilities?: readonly string[]
   readonly timeoutMs?: number
   readonly maxDepth?: number
+  readonly thinking?: ThinkingLevel
   readonly retryable?: boolean
   readonly maxRetries?: number
 }
@@ -68,6 +73,10 @@ export interface MultiAgentCoordinatorOptions {
   readonly cwd: string
   readonly maxChildren?: number
   readonly maxDepth?: number
+  /** Default reasoning effort inherited by child sessions when a task/profile does not override it. */
+  readonly thinking?: ThinkingLevel
+  /** Hard upper bound for a child that does not provide its own timeout. */
+  readonly defaultTimeoutMs?: number
   readonly allowedCapabilities?: readonly string[]
   readonly workspace?: SubagentRunnerOptions["workspace"]
   readonly maxRunSnapshots?: number
@@ -118,6 +127,8 @@ export class MultiAgentCoordinator {
   private readonly executor: SubagentExecutor
   private readonly cwd: string
   private readonly runnerOptions: Omit<SubagentRunnerOptions, "signal">
+  private readonly defaultTimeoutMs: number
+  private readonly defaultThinking: ThinkingLevel | undefined
   private readonly runs = new Map<string, RunrailAgentRunSnapshot>()
   private readonly maxRunSnapshots: number
   private reservedChildren = 0
@@ -131,8 +142,15 @@ export class MultiAgentCoordinator {
     const maxChildren = options.maxChildren ?? 16
     const maxDepth = options.maxDepth ?? 4
     const maxRunSnapshots = options.maxRunSnapshots ?? 256
+    const defaultTimeoutMs = options.defaultTimeoutMs ?? DEFAULT_SUBAGENT_TIMEOUT_MS
     if (!Number.isSafeInteger(maxChildren) || maxChildren < 1 || maxChildren > 128 || !Number.isSafeInteger(maxDepth) || maxDepth < 0 || maxDepth > 16 || !Number.isSafeInteger(maxRunSnapshots) || maxRunSnapshots < 1 || maxRunSnapshots > 1_024)
       throw new AgentRegistryError("AGENT_LIMIT", "coordinator limits are invalid")
+    if (!Number.isSafeInteger(defaultTimeoutMs) || defaultTimeoutMs < 1 || defaultTimeoutMs > 120_000)
+      throw new AgentRegistryError("AGENT_LIMIT", "default subagent timeout is invalid")
+    if (options.thinking !== undefined && !isThinkingLevel(options.thinking))
+      throw new AgentRegistryError("AGENT_INVALID", "default subagent thinking level is invalid")
+    this.defaultTimeoutMs = defaultTimeoutMs
+    this.defaultThinking = options.thinking
     this.maxRunSnapshots = maxRunSnapshots
     if (options.allowedCapabilities !== undefined && (!Array.isArray(options.allowedCapabilities) || options.allowedCapabilities.length > 64 || options.allowedCapabilities.some((value) => !validCapability(value))))
       throw new AgentRegistryError("AGENT_INVALID", "allowed capabilities are invalid")
@@ -210,7 +228,7 @@ export class MultiAgentCoordinator {
           }
           this.setRun(runSnapshot(task, profile, "running", attempt + 1, startedAt, Date.now(), performance.now() - started))
           made += 1
-          raw = await runner.run(toSpec(task, profile)).catch((error: unknown) => ({ id: task.id, role: profile.role, ok: false, error: error instanceof Error ? error.message : "agent execution failed" }))
+          raw = await runner.run(toSpec(task, profile, this.defaultTimeoutMs, this.defaultThinking)).catch((error: unknown) => ({ id: task.id, role: profile.role, ok: false, error: error instanceof Error ? error.message : "agent execution failed" }))
           if (raw.ok || task.retryable !== true) break
         }
         if (cancelled) continue
@@ -250,6 +268,7 @@ export class MultiAgentCoordinator {
 export interface RunrailSessionAgentExecutorOptions {
   readonly session: Omit<RunrailSessionOptions, "cwd" | "sessionId">
   readonly maxOutputChars?: number
+  readonly thinking?: ThinkingLevel
 }
 
 /** Adapt Runrail sessions to the public Nifra subagent executor contract. */
@@ -258,11 +277,14 @@ export function createRunrailSessionAgentExecutor(options: RunrailSessionAgentEx
   if (!Number.isSafeInteger(maxOutputChars) || maxOutputChars < 1 || maxOutputChars > 4 * 1024 * 1024) throw new AgentRegistryError("AGENT_LIMIT", "agent output limit is invalid")
   return {
     run: async ({ spec, signal, cwd }) => {
+      const requestedThinking = (spec as SubagentSpec & { readonly thinking?: unknown }).thinking
+      if (requestedThinking !== undefined && !isThinkingLevel(requestedThinking)) throw new AgentRegistryError("AGENT_INVALID", "subagent thinking level is invalid")
+      const thinking = requestedThinking ?? options.thinking ?? options.session.modelSelection?.thinking
       const aliases: Readonly<Record<string, readonly string[]>> = { read: ["read", "filesystem.read"], write: ["write", "filesystem.write"], exec: ["process", "process.exec"] }
       const capabilities = (spec.capabilities ?? []).flatMap((capability) => Object.hasOwn(aliases, capability) ? aliases[capability]! : [capability])
       const ceiling = options.session.allowedToolCapabilities
       const allowedToolCapabilities = capabilities.filter((capability) => ceiling === undefined || ceiling.includes(capability))
-      const session = await createRunrailSession({ ...options.session, cwd: cwd ?? process.cwd(), sessionId: `agent-${spec.id}`, allowedToolCapabilities, loadExtensions: false, verifyAfterTurn: allowedToolCapabilities.includes("process.exec") && options.session.verifyAfterTurn !== false, checkpoints: false })
+      const session = await createRunrailSession({ ...options.session, ...(thinking === undefined ? {} : { modelSelection: { ...(options.session.modelSelection ?? {}), thinking } }), cwd: cwd ?? process.cwd(), sessionId: `agent-${spec.id}`, allowedToolCapabilities, loadExtensions: false, verifyAfterTurn: allowedToolCapabilities.includes("process.exec") && options.session.verifyAfterTurn !== false, checkpoints: false })
       // A message repeats the deltas streamed before it, so it replaces them instead of adding to them.
       const output: string[] = []
       let bytes = 0
@@ -312,14 +334,16 @@ export async function createAgentHandoff(input: {
   return import("../handoff.ts").then(({ createPortableHandoff }) => createPortableHandoff(input))
 }
 
-function toSpec(task: RunrailAgentTask, profile: RunrailAgentProfile): SubagentSpec {
+function toSpec(task: RunrailAgentTask, profile: RunrailAgentProfile, defaultTimeoutMs: number, defaultThinking: ThinkingLevel | undefined): SubagentSpec & { readonly thinking?: ThinkingLevel } {
+  const timeoutMs = Math.min(task.timeoutMs ?? defaultTimeoutMs, profile.timeoutMs ?? defaultTimeoutMs)
   return {
     id: task.id,
     role: profile.role,
     prompt: task.prompt,
     capabilities: task.requiredCapabilities ?? profile.capabilities,
     ...(task.maxDepth === undefined && profile.maxDepth === undefined ? {} : { maxDepth: Math.min(task.maxDepth ?? profile.maxDepth!, profile.maxDepth ?? task.maxDepth!) }),
-    ...(task.timeoutMs === undefined && profile.timeoutMs === undefined ? {} : { timeoutMs: Math.min(task.timeoutMs ?? profile.timeoutMs!, profile.timeoutMs ?? task.timeoutMs!) }),
+    timeoutMs,
+    ...((task.thinking ?? profile.thinking ?? defaultThinking) === undefined ? {} : { thinking: task.thinking ?? profile.thinking ?? defaultThinking }),
     ...(task.cwd === undefined ? {} : { cwd: task.cwd }),
   }
 }
@@ -344,11 +368,11 @@ function failedResult(task: RunrailAgentTask, profile: RunrailAgentProfile, atte
 }
 
 function validateProfile(profile: RunrailAgentProfile): void {
-  if (profile === null || typeof profile !== "object" || !validId(profile.id) || typeof profile.role !== "string" || profile.role.length === 0 || profile.role.length > 128 || !Array.isArray(profile.capabilities) || profile.capabilities.length > 64 || profile.capabilities.some((value) => !validCapability(value)) || (profile.description !== undefined && (typeof profile.description !== "string" || profile.description.length > 512)) || (profile.maxDepth !== undefined && (!Number.isSafeInteger(profile.maxDepth) || profile.maxDepth < 0 || profile.maxDepth > 16)) || (profile.timeoutMs !== undefined && (!Number.isSafeInteger(profile.timeoutMs) || profile.timeoutMs < 1 || profile.timeoutMs > 120_000))) throw new AgentRegistryError("AGENT_INVALID", "agent profile is invalid")
+  if (profile === null || typeof profile !== "object" || !validId(profile.id) || typeof profile.role !== "string" || profile.role.length === 0 || profile.role.length > 128 || !Array.isArray(profile.capabilities) || profile.capabilities.length > 64 || profile.capabilities.some((value) => !validCapability(value)) || (profile.description !== undefined && (typeof profile.description !== "string" || profile.description.length > 512)) || (profile.maxDepth !== undefined && (!Number.isSafeInteger(profile.maxDepth) || profile.maxDepth < 0 || profile.maxDepth > 16)) || (profile.timeoutMs !== undefined && (!Number.isSafeInteger(profile.timeoutMs) || profile.timeoutMs < 1 || profile.timeoutMs > 120_000)) || (profile.thinking !== undefined && !isThinkingLevel(profile.thinking))) throw new AgentRegistryError("AGENT_INVALID", "agent profile is invalid")
 }
 
 function validateTask(task: RunrailAgentTask): void {
-  if (task === null || typeof task !== "object" || !validId(task.id) || !validId(task.profile) || typeof task.prompt !== "string" || task.prompt.length === 0 || task.prompt.length > 256 * 1024 || (task.cwd !== undefined && (typeof task.cwd !== "string" || task.cwd.length === 0 || task.cwd.length > 4_096)) || (task.requiredCapabilities !== undefined && (!Array.isArray(task.requiredCapabilities) || task.requiredCapabilities.length > 64 || task.requiredCapabilities.some((value) => !validCapability(value)))) || (task.timeoutMs !== undefined && (!Number.isSafeInteger(task.timeoutMs) || task.timeoutMs < 1 || task.timeoutMs > 120_000)) || (task.maxDepth !== undefined && (!Number.isSafeInteger(task.maxDepth) || task.maxDepth < 0 || task.maxDepth > 16)) || (task.retryable !== undefined && typeof task.retryable !== "boolean") || (task.maxRetries !== undefined && (!Number.isSafeInteger(task.maxRetries) || task.maxRetries < 0 || task.maxRetries > 3))) throw new AgentRegistryError("AGENT_INVALID", "agent task is invalid")
+  if (task === null || typeof task !== "object" || !validId(task.id) || !validId(task.profile) || typeof task.prompt !== "string" || task.prompt.length === 0 || task.prompt.length > 256 * 1024 || (task.cwd !== undefined && (typeof task.cwd !== "string" || task.cwd.length === 0 || task.cwd.length > 4_096)) || (task.requiredCapabilities !== undefined && (!Array.isArray(task.requiredCapabilities) || task.requiredCapabilities.length > 64 || task.requiredCapabilities.some((value) => !validCapability(value)))) || (task.timeoutMs !== undefined && (!Number.isSafeInteger(task.timeoutMs) || task.timeoutMs < 1 || task.timeoutMs > 120_000)) || (task.maxDepth !== undefined && (!Number.isSafeInteger(task.maxDepth) || task.maxDepth < 0 || task.maxDepth > 16)) || (task.thinking !== undefined && !isThinkingLevel(task.thinking)) || (task.retryable !== undefined && typeof task.retryable !== "boolean") || (task.maxRetries !== undefined && (!Number.isSafeInteger(task.maxRetries) || task.maxRetries < 0 || task.maxRetries > 3))) throw new AgentRegistryError("AGENT_INVALID", "agent task is invalid")
 }
 
 function validId(value: unknown): value is string {

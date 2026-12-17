@@ -61,7 +61,7 @@ test("the agent opens a local page through the desktop, which claims the request
     expect(await rpc("browser.take", { requestId: frame.requestId })).toMatchObject({ status: 404, body: { ok: false, error: { code: "BROWSER_REQUEST_NOT_FOUND" } } })
     expect((await rpc("browser.respond", { requestId: frame.requestId, answer: { ok: true, result: { text: "Opened http://localhost:5173/app" } } })).body).toEqual({ ok: true, result: { ok: true } })
   })
-  const health = await (await fetch(`${running.handle.url}/health`)).json() as { capabilities: string[]; capabilityStatus: Record<string, string> }
+  const health = await (await fetch(`${running.handle.url}/health`, { headers: { authorization: `Bearer ${running.handle.token}` } })).json() as { capabilities: string[]; capabilityStatus: Record<string, string> }
   expect(health.capabilities).toContain("browser")
   expect(health.capabilityStatus.browser).toBe("available")
 
@@ -105,7 +105,7 @@ test("an eval the person declines, and a malformed answer, reach the agent as fa
 
 test("without the switch there are no browser tools, methods, or route", async () => {
   const { running, rpc, requests } = await start(undefined, undefined, {})
-  const health = await (await fetch(`${running.handle.url}/health`)).json() as { capabilityStatus: Record<string, string> }
+  const health = await (await fetch(`${running.handle.url}/health`, { headers: { authorization: `Bearer ${running.handle.token}` } })).json() as { capabilityStatus: Record<string, string> }
   expect(health.capabilityStatus.browser).toBe("configurable")
   expect(await rpc("browser.take", { requestId: "br-0123456789abcdef0123456789abcdef" })).toMatchObject({ status: 501, body: { ok: false, error: { code: "CONTROL_CAPABILITY_UNAVAILABLE" } } })
   expect(await rpc("browser.respond", { requestId: "br-0123456789abcdef0123456789abcdef", answer: {} })).toMatchObject({ status: 501 })

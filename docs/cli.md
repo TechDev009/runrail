@@ -157,7 +157,7 @@ runrail new --list
 
 | Starter | Made by | Runs |
 |---|---|---|
-| `nifra` (default, recommended) | the authors of Runrail | `create-nifra@5.11.0`: a full-stack site with React |
+| `nifra` (default, recommended) | the authors of Runrail | `create-nifra@5.19.0`: a full-stack site with React |
 | `vite` | the Vite team | `create-vite@9.2.1 --template react-ts` |
 | `next` | Vercel | `create-next-app@16.3.8` with the App Router, TypeScript, Tailwind CSS, and ESLint |
 | `empty` | Runrail | nothing: an empty folder with a git repository |
@@ -491,7 +491,9 @@ metrics, and plugin lifecycle controls, use the additional control surface:
 bun run src/cli.ts control --backend native --cwd /path/to/workspace --port 0 --json
 ```
 
-The control server emits one `control.ready` JSON handshake on stdout and exposes `/health` plus authenticated
+The control server emits one `control.ready` JSON handshake on stdout and exposes
+`/health` for liveness. Send the bearer token to retrieve the live contract
+from `/health`. Use the same token for
 `POST /rpc` methods such as `turn.enqueue`, `turn.steer`, `turn.cancel`,
 `model.list`, `model.switch`, `provider.list`, `provider.discover`,
 `provider.select`, `harness.list`, `harness.status`, `harness.negotiate`, `session.export`,

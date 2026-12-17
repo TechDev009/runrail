@@ -77,9 +77,12 @@ export class ContentModelPortBridge implements NativeModelPort {
     // Attachments belong to the turn's prompt, never to guidance sent while the turn runs
     // (a steer is marked `steer: true`), so they are not attached when a steer is the newest message.
     const newest = request.messages[request.messages.length - 1] as { readonly steer?: unknown } | undefined
+    const parts = newest?.steer === true ? Object.freeze([]) : Object.freeze([...this.parts()])
+    const messages = parts.length === 0 ? request.messages : withoutPreparedFileContent(request.messages, parts)
     return this.inner.complete({
       ...request,
-      parts: newest?.steer === true ? Object.freeze([]) : Object.freeze([...this.parts()]),
+      messages,
+      parts,
     })
   }
 
@@ -88,6 +91,29 @@ export class ContentModelPortBridge implements NativeModelPort {
     return isRecord(inner) && typeof inner.takeUsage === "function" ? inner.takeUsage() : undefined
   }
 
+}
+
+/**
+ * Content-aware providers receive file bytes as a content part. The context preparer also puts
+ * those bytes in a bounded inline block for text-only models, so remove only those generated
+ * blocks from the newest request message before handing the request to a content-aware port.
+ */
+function withoutPreparedFileContent(
+  messages: NativeModelRequest["messages"],
+  parts: readonly RunrailContentPart[],
+): NativeModelRequest["messages"] {
+  const newest = messages.at(-1)
+  if (newest?.role !== "user") return messages
+  let text = newest.text
+  for (const part of parts) {
+    if (part.kind !== "file") continue
+    for (const label of ["reference", "attachment", "part"] as const) {
+      const block = `\n\n[Runrail file ${label}: ${part.path}]\n${part.text}\n[End file ${label}]`
+      text = text.split(block).join("")
+    }
+  }
+  if (text === newest.text) return messages
+  return Object.freeze([...messages.slice(0, -1), Object.freeze({ ...newest, text })])
 }
 export function createContentModelPort(
   inner: RunrailContentModelPort,

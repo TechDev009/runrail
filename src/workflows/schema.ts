@@ -25,7 +25,7 @@ export type WorkflowTrigger =
   | { readonly kind: "webhook" }
 
 export type WorkflowStep =
-  | { readonly id: string; readonly kind: "agent"; readonly title: string; readonly prompt: string; readonly runsOn: SetupRole }
+  | { readonly id: string; readonly kind: "agent"; readonly title: string; readonly prompt: string; readonly runsOn: SetupRole; readonly readOnly?: true }
   | { readonly id: string; readonly kind: "setup"; readonly title: string; readonly setupId: string; readonly task: string }
   | { readonly id: string; readonly kind: "check"; readonly title: string; readonly command: string; readonly repeat: number; readonly timeoutMinutes: number; readonly retry?: { readonly step: string; readonly times: number } }
   | { readonly id: string; readonly kind: "decision"; readonly title: string; readonly question: string; readonly stopWhen: "yes" | "no" }
@@ -134,7 +134,8 @@ function parseStep(value: unknown, where: string, runsOn: SetupRole | undefined)
   const title = line(item.title, `${where}.title`, 80)
   switch (item.kind) {
     case "agent":
-      return { id, kind: "agent", title, prompt: text(item.prompt, `${where}.prompt`, 16_000), runsOn: item.runsOn === undefined && runsOn !== undefined ? runsOn : parseRole(item.runsOn, `${where}.runsOn`) }
+      if (item.readOnly !== undefined && typeof item.readOnly !== "boolean") invalid(`${where}.readOnly must be true or false`)
+      return { id, kind: "agent", title, prompt: text(item.prompt, `${where}.prompt`, 16_000), runsOn: item.runsOn === undefined && runsOn !== undefined ? runsOn : parseRole(item.runsOn, `${where}.runsOn`), ...(item.readOnly === true ? { readOnly: true as const } : {}) }
     case "setup":
       return { id, kind: "setup", title, setupId: typeof item.setupId === "string" && SETUP_ID.test(item.setupId) ? item.setupId : invalid(`${where}.setupId must name a setup`), task: text(item.task, `${where}.task`, 16_000) }
     case "check": {
