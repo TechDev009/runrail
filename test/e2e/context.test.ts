@@ -69,7 +69,7 @@ describe("native context and multimodal resources", () => {
       await writeFile(join(cwd, "app.ts"), "export const app = 1\n", "utf8")
       await mkdir(join(cwd, "src"))
       const policy = await createWorkspacePolicy(cwd)
-      const resources = await createContextResourceSet(policy, { instructionFiles: ["CLAUDE.md", "BIG.md", "OUTSIDE.md"], maxResourceBytes: 1_024 })
+      const resources = await createContextResourceSet(policy, { instructionFiles: ["CLAUDE.md", "BIG.md", "OUTSIDE.md", "src"], maxResourceBytes: 1_024 })
       const listed = resources.list()
       expect(listed.find((resource) => resource.id === "CLAUDE.md")?.content).toBe("Linked rules.\n")
       const big = listed.find((resource) => resource.id === "BIG.md")?.content ?? ""
@@ -77,6 +77,7 @@ describe("native context and multimodal resources", () => {
       expect(big).toContain("only the start is included")
       expect(Buffer.byteLength(big, "utf8")).toBeLessThanOrEqual(1_024)
       expect(listed.some((resource) => resource.id === "OUTSIDE.md")).toBe(false)
+      expect(listed.some((resource) => resource.id === "src")).toBe(false)
       const prepared = await resources.prepare("install @types/node, look in @src and fix @app.ts.")
       expect(prepared.attachments).toMatchObject([{ path: "app.ts", kind: "file" }])
       expect(prepared.text).toContain("export const app = 1")

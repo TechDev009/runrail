@@ -1,5 +1,6 @@
-import { lstat, readFile, stat } from "node:fs/promises"
+import { realpath } from "node:fs/promises"
 import { join } from "node:path"
+import { readRegularFile } from "../files/read-regular-file.ts"
 
 /**
  * Where a coding CLI's own settings send its model requests, when that is not its vendor: a local
@@ -66,10 +67,8 @@ export function proxyOf(value: string | undefined, name?: unknown): HarnessProxy
 
 async function readBounded(path: string): Promise<string | undefined> {
   try {
-    const link = await lstat(path)
-    const file = link.isSymbolicLink() ? await stat(path) : link
-    if (!file.isFile() || file.size > MAX_FILE_BYTES) return undefined
-    return await readFile(path, "utf8")
+    const file = await readRegularFile(await realpath(path), MAX_FILE_BYTES)
+    return file.truncated ? undefined : file.bytes.toString("utf8")
   } catch {
     return undefined
   }

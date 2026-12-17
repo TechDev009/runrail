@@ -1,6 +1,7 @@
-import { lstat, open, readFile, realpath, stat } from "node:fs/promises"
+import { lstat, realpath, stat } from "node:fs/promises"
 import { isAbsolute, relative, resolve } from "node:path"
 import type { NativeModelPort, NativeModelRequest } from "@nifrajs/coding-agent"
+import { readRegularFile } from "../files/read-regular-file.ts"
 import { isSensitiveWorkspacePath, type WorkspacePolicy } from "../workspace/policy.ts"
 import { SkillRegistry, type SkillDescriptor } from "../skills/registry.ts"
 import {
@@ -267,7 +268,9 @@ export class ContextResourceSet {
    * after a path, which is tried without it. A path outside the workspace is still refused.
    */
   private async inlineReference(reference: string): Promise<string | undefined> {
-    const trimmed = reference.replace(/\.+$/, "")
+    let end = reference.length
+    while (end > 0 && reference.charCodeAt(end - 1) === 46) end -= 1
+    const trimmed = reference.slice(0, end)
     for (const candidate of trimmed.length === 0 || trimmed === reference ? [reference] : [reference, trimmed]) {
       // `@x.pem` in a sentence is text; a credential file is never attached, and never a reason to drop the prompt.
       if (isSensitiveWorkspacePath(candidate)) return undefined
@@ -299,9 +302,16 @@ export class ContextResourceSet {
         error instanceof Error ? error.message : "attachment could not be resolved",
       )
     }
-    if ((await stat(absolute)).size > this.options.maxReferenceBytes)
-      throw new ContextResourceError("CONTEXT_LIMIT", "attachment exceeds byte limit")
-    const bytes = await readFile(absolute)
+    let bytes: Buffer
+    try {
+      const file = await readRegularFile(absolute, this.options.maxReferenceBytes)
+      if (file.truncated) throw new ContextResourceError("CONTEXT_LIMIT", "attachment exceeds byte limit")
+      bytes = file.bytes
+    } catch (error) {
+      if (error instanceof ContextResourceError) throw error
+      if (error instanceof RangeError) throw new ContextResourceError("CONTEXT_LIMIT", "attachment exceeds byte limit")
+      throw error
+    }
     if (bytes.length > this.options.maxReferenceBytes)
       throw new ContextResourceError("CONTEXT_LIMIT", "attachment exceeds byte limit")
     const detected = detectImage(bytes)
@@ -521,19 +531,18 @@ async function readInstructions(policy: WorkspacePolicy, path: string, maxBytes:
     if (isNotFound(error)) return undefined
     throw error
   }
-  const info = await stat(absolute)
-  if (!info.isFile()) return undefined
-  if (info.size <= maxBytes) return readFile(absolute, "utf8")
-  const handle = await open(absolute, "r")
+  let file: Awaited<ReturnType<typeof readRegularFile>>
   try {
-    const note = `\n\n[Runrail: ${path.slice(0, 128)} is ${info.size} bytes; only the start is included]`
-    const keep = Math.max(0, maxBytes - Buffer.byteLength(note, "utf8"))
-    const buffer = Buffer.alloc(keep)
-    const { bytesRead } = await handle.read(buffer, 0, keep, 0)
-    return `${new TextDecoder().decode(buffer.subarray(0, bytesRead)).replace(/\uFFFD+$/, "")}${note}`
-  } finally {
-    await handle.close()
+    file = await readRegularFile(absolute, maxBytes)
+  } catch (error) {
+    if (error instanceof TypeError) return undefined
+    throw error
   }
+  const content = new TextDecoder().decode(file.bytes).replace(/\uFFFD+$/, "")
+  if (!file.truncated) return content
+  const note = `\n\n[Runrail: ${path.slice(0, 128)} is ${file.info.size} bytes; only the start is included]`
+  const keep = Math.max(0, maxBytes - Buffer.byteLength(note, "utf8"))
+  return `${new TextDecoder().decode(file.bytes.subarray(0, keep)).replace(/\uFFFD+$/, "")}${note}`
 }
 
 

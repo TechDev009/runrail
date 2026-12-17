@@ -1,6 +1,7 @@
-import { readFile, realpath, stat } from "node:fs/promises"
+import { realpath } from "node:fs/promises"
 import { join, posix, relative, sep } from "node:path"
 import type { NativeApprovalPort, NativeTool } from "@nifrajs/coding-agent"
+import { readRegularFile } from "../files/read-regular-file.ts"
 import { INTEGRATION_GRANTS, type IntegrationGrant, type IntegrationGrants } from "../connectors/tools.ts"
 import { wildcardMatch } from "../workspace/wildcard.ts"
 
@@ -115,18 +116,14 @@ export function resolveBehaviorConfigPath(explicitPath: string | undefined, sess
  * (user instructions) is never echoed.
  */
 export async function loadBehaviorConfigFile(filePath: string, options: { readonly cwd: string }): Promise<BehaviorConfig> {
-  let size: number
-  try {
-    size = (await stat(filePath)).size
-  } catch (error) {
-    if (isNotFound(error)) throw new BehaviorConfigError("config file is missing")
-    throw new BehaviorConfigError("config file is unreadable")
-  }
-  if (!Number.isSafeInteger(size) || size > MAX_CONFIG_BYTES) throw new BehaviorConfigError("config file is too large")
   let raw: string
   try {
-    raw = await readFile(filePath, "utf8")
-  } catch {
+    const file = await readRegularFile(await realpath(filePath), MAX_CONFIG_BYTES)
+    if (file.truncated) throw new BehaviorConfigError("config file is too large")
+    raw = file.bytes.toString("utf8")
+  } catch (error) {
+    if (error instanceof BehaviorConfigError) throw error
+    if (isNotFound(error)) throw new BehaviorConfigError("config file is missing")
     throw new BehaviorConfigError("config file is unreadable")
   }
   let parsed: unknown
@@ -249,8 +246,11 @@ async function parseInstructions(value: unknown, cwd: string): Promise<string | 
     const resolved = await resolveWorkspaceFile(cwd, file)
     let content: string
     try {
-      content = await readFile(resolved, "utf8")
-    } catch {
+      const file = await readRegularFile(resolved, MAX_INSTRUCTIONS_CHARS * 4)
+      if (file.truncated) throw new BehaviorConfigError("instructions file is too large")
+      content = file.bytes.toString("utf8")
+    } catch (error) {
+      if (error instanceof BehaviorConfigError) throw error
       throw new BehaviorConfigError("instructions file is unreadable")
     }
     if (content.length > MAX_INSTRUCTIONS_CHARS) throw new BehaviorConfigError("instructions file is too large")

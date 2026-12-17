@@ -1,7 +1,8 @@
 import { createHash, randomBytes } from "node:crypto"
 import { existsSync } from "node:fs"
-import { mkdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises"
+import { mkdir, rename, unlink, writeFile } from "node:fs/promises"
 import { join } from "node:path"
+import { readRegularFile } from "../files/read-regular-file.ts"
 
 export const MAX_CREDENTIAL_SECRET_BYTES = 16 * 1024
 const MAX_VAULT_ITEM_BYTES = 64 * 1024
@@ -108,10 +109,11 @@ export class FileCredentialVault implements CredentialVault {
     const path = this.path(id)
     let text: string
     try {
-      const info = await stat(path)
-      if (process.platform !== "win32" && (info.mode & 0o077) !== 0) throw new VaultError("VAULT_PERMISSIONS", "vault file is readable by other users")
-      if (info.size > MAX_VAULT_ITEM_BYTES) throw new VaultError("VAULT_INVALID", "vault file is too large")
-      text = await readFile(path, "utf8")
+      const file = await readRegularFile(path, MAX_VAULT_ITEM_BYTES, (info) => {
+        if (process.platform !== "win32" && (info.mode & 0o077) !== 0) throw new VaultError("VAULT_PERMISSIONS", "vault file is readable by other users")
+      })
+      if (file.truncated) throw new VaultError("VAULT_INVALID", "vault file is too large")
+      text = file.bytes.toString("utf8")
     } catch (error) {
       if (error instanceof VaultError) throw error
       if (isNotFound(error)) return undefined

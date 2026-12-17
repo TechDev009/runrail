@@ -1,7 +1,8 @@
-import { mkdir, readFile, stat } from "node:fs/promises"
+import { mkdir, realpath } from "node:fs/promises"
 import { dirname } from "node:path"
 import { GIT_SERVICES, type GitRemoteHints, type GitService } from "./remote.ts"
 import { writeFileAtomic } from "../runtime/atomic-write.ts"
+import { readRegularFile } from "../files/read-regular-file.ts"
 
 /**
  * Which service each git host is, as the person said, and which hosts they connected for pull
@@ -10,6 +11,7 @@ import { writeFileAtomic } from "../runtime/atomic-write.ts"
  */
 
 export const MAX_CODE_HOSTS = 64
+const MAX_CODE_HOST_FILE_BYTES = 64 * 1024
 const HOST = /^(?=.{1,253}(:|$))[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*(?::[0-9]{1,5})?$/
 
 export interface CodeHostConnection {
@@ -62,17 +64,18 @@ export class CodeHostStore {
   }
 
   async list(): Promise<CodeHostListing> {
-    let key: string
+    let file: Awaited<ReturnType<typeof readRegularFile>>
     try {
-      const info = await stat(this.#file)
-      key = `${String(info.mtimeMs)}:${String(info.size)}`
+      file = await readRegularFile(await realpath(this.#file), MAX_CODE_HOST_FILE_BYTES)
     } catch {
       return { hosts: [], invalid: false }
     }
+    if (file.truncated) return { hosts: [], invalid: true }
+    const key = `${String(file.info.mtimeMs)}:${String(file.info.size)}`
     if (this.#cache?.key === key) return this.#cache.listing
     let listing: CodeHostListing
     try {
-      listing = { hosts: parseFile(JSON.parse(await readFile(this.#file, "utf8"))), invalid: false }
+      listing = { hosts: parseFile(JSON.parse(file.bytes.toString("utf8"))), invalid: false }
     } catch {
       listing = { hosts: [], invalid: true }
     }

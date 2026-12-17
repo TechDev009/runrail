@@ -1,9 +1,10 @@
-import { chmod, lstat, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises"
+import { chmod, mkdtemp, rename, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { randomBytes } from "node:crypto"
 import { ISOLATED_BUN_FLAGS } from "../isolated-bun.ts"
 import { RUNRAIL_VERSION } from "../version.ts"
+import { readRegularFile } from "../files/read-regular-file.ts"
 
 /**
  * Tools the engine serves to Claude Code, which takes extra tools only as MCP servers. Claude Code
@@ -82,10 +83,12 @@ function endpointUrl(value: unknown, label: string): string {
 
 /** The engine's address and token, from a file only this user can read. */
 export async function readMcpEndpoint(file: string, label: string): Promise<{ readonly url: string; readonly token: string }> {
-  const info = await lstat(file)
   const uid = process.getuid?.()
-  if (!info.isFile() || (info.mode & 0o077) !== 0 || info.size > MAX_ENDPOINT_FILE_BYTES || (uid !== undefined && info.uid !== uid)) throw new Error(`${label} endpoint file is not private`)
-  const value = JSON.parse(await readFile(file, "utf8")) as unknown
+  const endpoint = await readRegularFile(file, MAX_ENDPOINT_FILE_BYTES, (info) => {
+    if ((info.mode & 0o077) !== 0 || (uid !== undefined && info.uid !== uid)) throw new Error(`${label} endpoint file is not private`)
+  })
+  if (endpoint.truncated) throw new Error(`${label} endpoint file is not private`)
+  const value = JSON.parse(endpoint.bytes.toString("utf8")) as unknown
   if (value === null || typeof value !== "object" || Array.isArray(value)) throw new Error(`${label} endpoint file is invalid`)
   const record = value as Record<string, unknown>
   if (record.version !== 1 || typeof record.token !== "string" || !TOKEN.test(record.token)) throw new Error(`${label} endpoint file is invalid`)
