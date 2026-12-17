@@ -225,6 +225,7 @@ test("a run the person started is saved as it goes, outlives a closed engine, an
     expect((await stat(file)).mode & 0o777).toBe(0o600)
     const saved = JSON.parse(await readFile(file, "utf8")) as Record<string, unknown>
     expect(saved).toMatchObject({ version: 1, root: "/work/app", runId, task: "Skip blank lines", approved: true, executed: 1, reviewed: 0, worktree: "wt-run", turns: 3 })
+    expect(saved.steps).toContainEqual(expect.objectContaining({ title: "2. Add tests", status: "running" }))
     // Progress, not answers.
     expect(JSON.stringify(saved)).not.toContain("Edited the parser")
     expect(await savedSetupRunProjects(base)).toEqual([{ root: "/work/app", runs: 1 }])

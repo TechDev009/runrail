@@ -1,5 +1,6 @@
-import { lstat, readFile, stat } from "node:fs/promises"
+import { realpath } from "node:fs/promises"
 import { join } from "node:path"
+import { readRegularFile } from "../files/read-regular-file.ts"
 import { isChatModelId } from "../providers/model-list.ts"
 import { PROVIDER_PRESETS } from "../providers/presets.ts"
 
@@ -108,10 +109,8 @@ function classify(source: ImportSource, provider: RawProvider, environment: Read
 
 async function readBounded(path: string): Promise<string | undefined> {
   try {
-    const link = await lstat(path)
-    const file = link.isSymbolicLink() ? await stat(path) : link
-    if (!file.isFile() || file.size > MAX_FILE_BYTES) return undefined
-    return await readFile(path, "utf8")
+    const file = await readRegularFile(await realpath(path), MAX_FILE_BYTES)
+    return file.truncated ? undefined : file.bytes.toString("utf8")
   } catch {
     return undefined
   }

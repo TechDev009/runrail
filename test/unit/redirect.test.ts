@@ -16,7 +16,7 @@ test("a redirect is followed only where the caller allows, and never carries the
   const init = { headers: { authorization: "Bearer secret" } }
   expect(await (await fetchCheckingRedirects("https://api.example.com/a", init, sameOrigin, { fetch: fake })).text()).toBe("ok")
   await expect(fetchCheckingRedirects("https://api.example.com/off", init, sameOrigin, { fetch: fake })).rejects.toBeInstanceOf(RedirectRefusedError)
-  expect(seen.some((request) => request.url.startsWith("https://evil.example"))).toBe(false)
+  expect(seen.some((request) => new URL(request.url).origin === "https://evil.example")).toBe(false)
   await expect(fetchCheckingRedirects("https://api.example.com/loop", init, sameOrigin, { fetch: fake, maxHops: 3 })).rejects.toThrow("too many redirects")
 })
 

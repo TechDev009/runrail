@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto"
-import { lstat, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises"
+import { mkdir, rename, rm, writeFile } from "node:fs/promises"
 import { dirname, extname } from "node:path"
+import { readRegularFile } from "../files/read-regular-file.ts"
 import type { ImageModelChoice } from "../accounts/connection-settings.ts"
 import type { ProviderDiscoveryOptions } from "../providers/types.ts"
 import type { WorkspacePolicy } from "../workspace/policy.ts"
@@ -105,10 +106,17 @@ async function readInput(workspace: WorkspacePolicy, path: string): Promise<{ re
   } catch {
     throw new ImageError("IMAGE_INVALID_INPUT", "The picture to change was not found in the workspace.")
   }
-  const info = await lstat(file)
-  if (!info.isFile()) throw new ImageError("IMAGE_INVALID_INPUT", "The picture to change is not a file.")
-  if (info.size > MAX_IMAGE_INPUT_BYTES) throw new ImageError("IMAGE_INVALID_INPUT", "The picture to change is larger than 10 MB.")
-  const bytes = new Uint8Array(await readFile(file))
+  let source: Buffer
+  try {
+    const result = await readRegularFile(file, MAX_IMAGE_INPUT_BYTES)
+    if (result.truncated) throw new RangeError("image input is too large")
+    source = result.bytes
+  } catch (error) {
+    if (error instanceof RangeError) throw new ImageError("IMAGE_INVALID_INPUT", "The picture to change is larger than 10 MB.")
+    if (error instanceof TypeError) throw new ImageError("IMAGE_INVALID_INPUT", "The picture to change is not a file.")
+    throw new ImageError("IMAGE_INVALID_INPUT", "The picture to change was not found in the workspace.")
+  }
+  const bytes = new Uint8Array(source)
   const mediaType = sniffImage(bytes)
   if (mediaType === undefined) throw new ImageError("IMAGE_INVALID_INPUT", "The picture to change must be a PNG, JPEG, or WebP file.")
   return { mediaType, bytes }

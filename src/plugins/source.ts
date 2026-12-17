@@ -1,6 +1,7 @@
-import { mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readdir, realpath, rm, stat, writeFile } from "node:fs/promises"
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { RUNRAIL_PLUGIN_MANIFEST_FILE } from "./manifest.ts"
+import { readRegularFile } from "../files/read-regular-file.ts"
 
 export type PluginSourceKind = "directory" | "archive"
 export type PluginArchiveFormat = "tar" | "tgz"
@@ -88,9 +89,16 @@ export class LocalPluginSourceResolver implements PluginSourceResolver {
     if (!info.isFile()) throw new PluginSourceError("PLUGIN_SOURCE_INVALID", "source must be a directory or archive")
     const format = archiveFormat(path)
     if (format === undefined) throw new PluginSourceError("PLUGIN_SOURCE_INVALID", "archive format is unsupported")
-    if (info.size > this.maxArchiveBytes) throw new PluginSourceError("PLUGIN_ARCHIVE_LIMIT", "archive exceeds byte limit")
-    const archive = await readFile(path)
-    if (archive.length > this.maxArchiveBytes) throw new PluginSourceError("PLUGIN_ARCHIVE_LIMIT", "archive exceeds byte limit")
+    let archive: Buffer
+    try {
+      const file = await readRegularFile(path, this.maxArchiveBytes)
+      if (file.truncated) throw new RangeError("archive exceeds byte limit")
+      archive = file.bytes
+    } catch (error) {
+      if (error instanceof RangeError) throw new PluginSourceError("PLUGIN_ARCHIVE_LIMIT", "archive exceeds byte limit")
+      if (error instanceof TypeError) throw new PluginSourceError("PLUGIN_SOURCE_INVALID", "source must be a regular archive")
+      throw new PluginSourceError("PLUGIN_SOURCE_NOT_FOUND", "source cannot be read")
+    }
     const temporary = await mkdtemp(join(this.temporaryRoot, ".source-"))
     try {
       await extractTar(temporary, format === "tgz" ? await gunzipBounded(archive, this.maxArchiveBytes) : archive, this.maxArchiveFiles, this.maxFileBytes)
