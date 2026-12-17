@@ -663,7 +663,9 @@ function savedRecord(run: Run, root: string | undefined, now: number): Record<st
     threadTokens: Object.fromEntries(run.threadTokens),
     ...(run.worktree === undefined ? {} : { worktree: run.worktree }),
     ...(run.plan === undefined ? {} : { plan: run.plan }),
-    steps: run.steps,
+    // Capture the in-flight step state now. The queued write can run after the
+    // engine closes and marks that same step failed, which would lose recovery.
+    steps: run.steps.map((step) => ({ ...step })),
     ...(run.lastCheckPassed === undefined ? {} : { lastCheckPassed: run.lastCheckPassed }),
     approved: run.approved,
     executed: run.executed,
