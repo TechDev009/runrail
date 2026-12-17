@@ -4,7 +4,13 @@ All notable changes to Runrail will be documented here.
 
 ## [Unreleased]
 
-## [0.5.0] - 2026-12-15
+## [0.5.0] - 2026-12-17
+
+- Add Code Mode: a TypeScript script runs in an isolated Bun worker with no
+  network or file access of its own, a 5 second and 128 MB limit, and at most
+  64 calls back to the host, each size limited. Failures return a typed
+  `CODEMODE_*` error. The worker's environment is filtered, its stderr is
+  drained, and the SDK guards against secrets passing through it.
 
 - Native sessions support temporary approval rules through the control API.
   Clients can list and revoke them during a session.
