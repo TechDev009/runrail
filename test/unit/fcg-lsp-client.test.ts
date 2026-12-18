@@ -96,6 +96,8 @@ describe("FcgLspClient security & env scrubbing", () => {
             process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: req.id, result: { root: "/repo", servers: [{ language: "rust", server: "rust-analyzer", available: true, running: false }] } }) + "\\n");
           } else if (req.method === "lsp/definition") {
             process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: req.id, result: [{ path: req.params.path, line: req.params.line, col: req.params.col, end_line: req.params.line, end_col: req.params.col + 4 }] }) + "\\n");
+          } else if (req.method === "lsp/renamePreview") {
+            process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: req.id, result: { new_name: req.params.newName, applied: false, total_files: 1, total_edits: 1, files: [{ path: req.params.path, edit_count: 1, old_hash: "aaa", new_hash: "bbb", diff: "--- a/src/lib.rs\\n+++ b/src/lib.rs\\n" }] } }) + "\\n");
           } else if (req.method === "shutdown") {
             process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: req.id, result: null }) + "\\n");
             process.exit(0);
@@ -117,6 +119,16 @@ describe("FcgLspClient security & env scrubbing", () => {
       const proposals: CodeModeProposal[] = []
       const defs = await dispatchCodeModeRpc("lsp.definition", ["src/lib.rs", 10, 4], stubPolicy, handlers, proposals)
       expect(defs).toEqual([{ path: "src/lib.rs", line: 10, col: 4, end_line: 10, end_col: 8 }])
+      const preview = (await dispatchCodeModeRpc(
+        "lsp.renamePreview",
+        ["src/lib.rs", 10, 4, "renamed_fn"],
+        stubPolicy,
+        handlers,
+        proposals,
+      )) as { new_name: string; applied: boolean; total_files: number }
+      expect(preview.new_name).toBe("renamed_fn")
+      expect(preview.applied).toBe(false)
+      expect(preview.total_files).toBe(1)
       expect(proposals).toHaveLength(0)
     } finally {
       await client.shutdown()
@@ -129,6 +141,7 @@ describe("CodeModeSDK lsp.* RPC dispatch", () => {
     expect(CODE_MODE_SDK_DTS).toContain("lsp: {")
     expect(CODE_MODE_SDK_DTS).toContain("definition(")
     expect(CODE_MODE_SDK_DTS).toContain("callHierarchy(")
+    expect(CODE_MODE_SDK_DTS).toContain("renamePreview(")
   })
 
   test("blocks sensitive paths across all path-taking lsp methods", async () => {
@@ -141,6 +154,7 @@ describe("CodeModeSDK lsp.* RPC dispatch", () => {
       ["lsp.diagnostics", ["secrets.json"]],
       ["lsp.symbols", ["keys/private.pem"]],
       ["lsp.callHierarchy", [".env.production", 1, 1, "both"]],
+      ["lsp.renamePreview", [".env", 1, 1, "new_sym"]],
     ] as const) {
       await expect(dispatchCodeModeRpc(method, [...params], stubPolicy, handlers, proposals)).rejects.toThrow(
         "CODEMODE_SENSITIVE_PATH",

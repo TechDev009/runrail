@@ -7,6 +7,7 @@ import type {
   CodeModeLspDiagnostic,
   CodeModeLspHover,
   CodeModeLspLocation,
+  CodeModeLspRenamePreview,
   CodeModeLspStatus,
   CodeModeLspSymbol,
 } from "../codemode/sdk.ts"
@@ -316,6 +317,20 @@ export class FcgLspClient {
     return this.request<CodeModeLspCallHierarchy>("lsp/calls", { path, line, col, direction })
   }
 
+  async renamePreview(
+    path: string,
+    line: number,
+    col: number,
+    newName: string,
+  ): Promise<CodeModeLspRenamePreview> {
+    return this.request<CodeModeLspRenamePreview>("lsp/renamePreview", {
+      path,
+      line,
+      col,
+      newName,
+    })
+  }
+
   async shutdown(): Promise<void> {
     this.closed = true
     const proc = this.proc
@@ -346,7 +361,14 @@ export class FcgLspClient {
 
 export function createLspCodeModeHandlers(client: FcgLspClient): Pick<
   CodeModeHostHandlers,
-  "lspStatus" | "lspDefinition" | "lspReferences" | "lspHover" | "lspDiagnostics" | "lspSymbols" | "lspCallHierarchy"
+  | "lspStatus"
+  | "lspDefinition"
+  | "lspReferences"
+  | "lspHover"
+  | "lspDiagnostics"
+  | "lspSymbols"
+  | "lspCallHierarchy"
+  | "lspRenamePreview"
 > {
   return {
     lspStatus: () => client.status(),
@@ -356,5 +378,6 @@ export function createLspCodeModeHandlers(client: FcgLspClient): Pick<
     lspDiagnostics: (path) => client.diagnostics(path),
     lspSymbols: (path) => client.symbols(path),
     lspCallHierarchy: (path, line, col, direction) => client.callHierarchy(path, line, col, direction),
+    lspRenamePreview: (path, line, col, newName) => client.renamePreview(path, line, col, newName),
   }
 }

@@ -73,6 +73,22 @@ export interface CodeModeLspCallHierarchy {
   readonly outgoing: readonly CodeModeLspCallItem[]
 }
 
+export interface CodeModeLspRenameFilePreview {
+  readonly path: string
+  readonly edit_count: number
+  readonly old_hash: string
+  readonly new_hash: string
+  readonly diff: string
+}
+
+export interface CodeModeLspRenamePreview {
+  readonly new_name: string
+  readonly applied: boolean
+  readonly total_files: number
+  readonly total_edits: number
+  readonly files: readonly CodeModeLspRenameFilePreview[]
+}
+
 export interface CodeModeLspServerStatus {
   readonly language: string
   readonly server: string
@@ -130,6 +146,7 @@ export interface CodeModeSDK {
     diagnostics(path: string): Promise<readonly CodeModeLspDiagnostic[]>
     symbols(path: string): Promise<readonly CodeModeLspSymbol[]>
     callHierarchy(path: string, line: number, col: number, direction?: "incoming" | "outgoing" | "both"): Promise<CodeModeLspCallHierarchy>
+    renamePreview(path: string, line: number, col: number, newName: string): Promise<CodeModeLspRenamePreview>
   }
   readonly buffers: {
     list(): Promise<readonly CodeModeBufferSummary[]>
@@ -170,6 +187,12 @@ export interface CodeModeHostHandlers {
     col: number,
     direction?: "incoming" | "outgoing" | "both",
   ) => Promise<CodeModeLspCallHierarchy>
+  readonly lspRenamePreview?: (
+    path: string,
+    line: number,
+    col: number,
+    newName: string,
+  ) => Promise<CodeModeLspRenamePreview>
   readonly buffersList?: () => Promise<readonly CodeModeBufferSummary[]>
   readonly buffersRead?: (id: string) => Promise<string>
   readonly testsRunAffected?: (options?: { readonly ref?: string }) => Promise<{ readonly ok: boolean; readonly summary: string; readonly failedFiles?: readonly string[] }>
@@ -195,6 +218,7 @@ export const CODE_MODE_SDK_DTS = `declare const sdk: {
     diagnostics(path: string): Promise<Array<{ path: string; line: number; col: number; end_line: number; end_col: number; severity: string; code?: string; source?: string; message: string }>>;
     symbols(path: string): Promise<Array<{ name: string; kind: string; detail?: string; path: string; line: number; col: number; end_line: number; end_col: number }>>;
     callHierarchy(path: string, line: number, col: number, direction?: "incoming" | "outgoing" | "both"): Promise<{ target: { name: string; kind: string; detail?: string; path: string; line: number; col: number } | null; incoming: Array<{ name: string; kind: string; detail?: string; path: string; line: number; col: number }>; outgoing: Array<{ name: string; kind: string; detail?: string; path: string; line: number; col: number }> }>;
+    renamePreview(path: string, line: number, col: number, newName: string): Promise<{ new_name: string; applied: boolean; total_files: number; total_edits: number; files: Array<{ path: string; edit_count: number; old_hash: string; new_hash: string; diff: string }> }>;
   };
   buffers: {
     list(): Promise<Array<{ id: string; kind: string; label: string; path?: string; tokens?: number }>>;
@@ -302,6 +326,17 @@ export async function dispatchCodeModeRpc(
       return handlers.lspCallHierarchy
         ? handlers.lspCallHierarchy(path, line, col, direction)
         : { target: null, incoming: [], outgoing: [] }
+    }
+    case "lsp.renamePreview": {
+      const path = requireString(params[0], "path", 1024)
+      assertNotSensitivePath(path)
+      const line = requireInt(params[1], 1, 1_000_000, "line")
+      const col = requireInt(params[2], 1, 100_000, "col")
+      const newName = requireString(params[3], "newName", 256)
+      if (/[\r\n\0]/.test(newName)) throw new TypeError("invalid newName")
+      return handlers.lspRenamePreview
+        ? handlers.lspRenamePreview(path, line, col, newName)
+        : { new_name: newName, applied: false, total_files: 0, total_edits: 0, files: [] }
     }
     case "buffers.list":
       return handlers.buffersList ? handlers.buffersList() : []

@@ -118,6 +118,8 @@ function buildSdk(maxMemoryMb: number) {
       symbols: (path: string) => rpc("lsp.symbols", path),
       callHierarchy: (path: string, line: number, col: number, direction?: string) =>
         rpc("lsp.callHierarchy", path, line, col, direction),
+      renamePreview: (path: string, line: number, col: number, newName: string) =>
+        rpc("lsp.renamePreview", path, line, col, newName),
     }),
     buffers: Object.freeze({
       list: () => rpc("buffers.list"),
