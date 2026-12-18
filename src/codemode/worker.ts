@@ -109,6 +109,16 @@ function buildSdk(maxMemoryMb: number) {
       trace: (fromSymbol: string, toSymbol: string, options?: unknown) => rpc("fcg.trace", fromSymbol, toSymbol, options),
       affected: (ref?: string) => rpc("fcg.affected", ref),
     }),
+    lsp: Object.freeze({
+      status: () => rpc("lsp.status"),
+      definition: (path: string, line: number, col: number) => rpc("lsp.definition", path, line, col),
+      references: (path: string, line: number, col: number, options?: unknown) => rpc("lsp.references", path, line, col, options),
+      hover: (path: string, line: number, col: number) => rpc("lsp.hover", path, line, col),
+      diagnostics: (path: string) => rpc("lsp.diagnostics", path),
+      symbols: (path: string) => rpc("lsp.symbols", path),
+      callHierarchy: (path: string, line: number, col: number, direction?: string) =>
+        rpc("lsp.callHierarchy", path, line, col, direction),
+    }),
     buffers: Object.freeze({
       list: () => rpc("buffers.list"),
       read: (id: string) => rpc("buffers.read", id),

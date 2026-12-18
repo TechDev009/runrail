@@ -14,6 +14,80 @@ export interface CodeModeFcgImpactResult {
   readonly totalCallers: number
 }
 
+export interface CodeModeLspLocation {
+  readonly path: string
+  readonly line: number
+  readonly col: number
+  readonly end_line: number
+  readonly end_col: number
+}
+
+export interface CodeModeLspRange {
+  readonly start_line: number
+  readonly start_col: number
+  readonly end_line: number
+  readonly end_col: number
+}
+
+export interface CodeModeLspHover {
+  readonly markdown: string
+  readonly range?: CodeModeLspRange
+}
+
+export interface CodeModeLspDiagnostic {
+  readonly path: string
+  readonly line: number
+  readonly col: number
+  readonly end_line: number
+  readonly end_col: number
+  readonly severity: string
+  readonly code?: string
+  readonly source?: string
+  readonly message: string
+}
+
+export interface CodeModeLspSymbol {
+  readonly name: string
+  readonly kind: string
+  readonly detail?: string
+  readonly path: string
+  readonly line: number
+  readonly col: number
+  readonly end_line: number
+  readonly end_col: number
+  readonly children?: readonly CodeModeLspSymbol[]
+}
+
+export interface CodeModeLspCallItem {
+  readonly name: string
+  readonly kind: string
+  readonly detail?: string
+  readonly path: string
+  readonly line: number
+  readonly col: number
+}
+
+export interface CodeModeLspCallHierarchy {
+  readonly target: CodeModeLspCallItem | null
+  readonly incoming: readonly CodeModeLspCallItem[]
+  readonly outgoing: readonly CodeModeLspCallItem[]
+}
+
+export interface CodeModeLspServerStatus {
+  readonly language: string
+  readonly server: string
+  readonly available: boolean
+  readonly running: boolean
+  readonly binary?: string
+  readonly pid?: number
+  readonly last_error?: string
+}
+
+export interface CodeModeLspStatus {
+  readonly root: string
+  readonly servers: readonly CodeModeLspServerStatus[]
+}
+
 export interface CodeModeBufferSummary {
   readonly id: string
   readonly kind: string
@@ -48,6 +122,15 @@ export interface CodeModeSDK {
     trace(fromSymbol: string, toSymbol: string, options?: { readonly maxDepth?: number }): Promise<readonly string[]>
     affected(ref?: string): Promise<readonly string[]>
   }
+  readonly lsp: {
+    status(): Promise<CodeModeLspStatus>
+    definition(path: string, line: number, col: number): Promise<readonly CodeModeLspLocation[]>
+    references(path: string, line: number, col: number, options?: { readonly includeDeclaration?: boolean }): Promise<readonly CodeModeLspLocation[]>
+    hover(path: string, line: number, col: number): Promise<CodeModeLspHover | null>
+    diagnostics(path: string): Promise<readonly CodeModeLspDiagnostic[]>
+    symbols(path: string): Promise<readonly CodeModeLspSymbol[]>
+    callHierarchy(path: string, line: number, col: number, direction?: "incoming" | "outgoing" | "both"): Promise<CodeModeLspCallHierarchy>
+  }
   readonly buffers: {
     list(): Promise<readonly CodeModeBufferSummary[]>
     read(id: string): Promise<string>
@@ -70,6 +153,23 @@ export interface CodeModeHostHandlers {
   readonly fcgSlice?: (path: string, startLine: number, endLine: number) => Promise<string>
   readonly fcgTrace?: (fromSymbol: string, toSymbol: string, options?: { readonly maxDepth?: number }) => Promise<readonly string[]>
   readonly fcgAffected?: (ref?: string) => Promise<readonly string[]>
+  readonly lspStatus?: () => Promise<CodeModeLspStatus>
+  readonly lspDefinition?: (path: string, line: number, col: number) => Promise<readonly CodeModeLspLocation[]>
+  readonly lspReferences?: (
+    path: string,
+    line: number,
+    col: number,
+    options?: { readonly includeDeclaration?: boolean },
+  ) => Promise<readonly CodeModeLspLocation[]>
+  readonly lspHover?: (path: string, line: number, col: number) => Promise<CodeModeLspHover | null>
+  readonly lspDiagnostics?: (path: string) => Promise<readonly CodeModeLspDiagnostic[]>
+  readonly lspSymbols?: (path: string) => Promise<readonly CodeModeLspSymbol[]>
+  readonly lspCallHierarchy?: (
+    path: string,
+    line: number,
+    col: number,
+    direction?: "incoming" | "outgoing" | "both",
+  ) => Promise<CodeModeLspCallHierarchy>
   readonly buffersList?: () => Promise<readonly CodeModeBufferSummary[]>
   readonly buffersRead?: (id: string) => Promise<string>
   readonly testsRunAffected?: (options?: { readonly ref?: string }) => Promise<{ readonly ok: boolean; readonly summary: string; readonly failedFiles?: readonly string[] }>
@@ -86,6 +186,15 @@ export const CODE_MODE_SDK_DTS = `declare const sdk: {
     slice(path: string, startLine: number, endLine: number): Promise<string>;
     trace(fromSymbol: string, toSymbol: string, options?: { maxDepth?: number }): Promise<string[]>;
     affected(ref?: string): Promise<string[]>;
+  };
+  lsp: {
+    status(): Promise<{ root: string; servers: Array<{ language: string; server: string; available: boolean; running: boolean; binary?: string; pid?: number; last_error?: string }> }>;
+    definition(path: string, line: number, col: number): Promise<Array<{ path: string; line: number; col: number; end_line: number; end_col: number }>>;
+    references(path: string, line: number, col: number, options?: { includeDeclaration?: boolean }): Promise<Array<{ path: string; line: number; col: number; end_line: number; end_col: number }>>;
+    hover(path: string, line: number, col: number): Promise<{ markdown: string; range?: { start_line: number; start_col: number; end_line: number; end_col: number } } | null>;
+    diagnostics(path: string): Promise<Array<{ path: string; line: number; col: number; end_line: number; end_col: number; severity: string; code?: string; source?: string; message: string }>>;
+    symbols(path: string): Promise<Array<{ name: string; kind: string; detail?: string; path: string; line: number; col: number; end_line: number; end_col: number }>>;
+    callHierarchy(path: string, line: number, col: number, direction?: "incoming" | "outgoing" | "both"): Promise<{ target: { name: string; kind: string; detail?: string; path: string; line: number; col: number } | null; incoming: Array<{ name: string; kind: string; detail?: string; path: string; line: number; col: number }>; outgoing: Array<{ name: string; kind: string; detail?: string; path: string; line: number; col: number }> }>;
   };
   buffers: {
     list(): Promise<Array<{ id: string; kind: string; label: string; path?: string; tokens?: number }>>;
@@ -144,6 +253,55 @@ export async function dispatchCodeModeRpc(
     case "fcg.affected": {
       const ref = params[0] === undefined ? undefined : requireString(params[0], "ref", 256)
       return handlers.fcgAffected ? handlers.fcgAffected(ref) : []
+    }
+    case "lsp.status":
+      return handlers.lspStatus ? handlers.lspStatus() : { root: "", servers: [] }
+    case "lsp.definition": {
+      const path = requireString(params[0], "path", 1024)
+      assertNotSensitivePath(path)
+      const line = requireInt(params[1], 1, 1_000_000, "line")
+      const col = requireInt(params[2], 1, 100_000, "col")
+      return handlers.lspDefinition ? handlers.lspDefinition(path, line, col) : []
+    }
+    case "lsp.references": {
+      const path = requireString(params[0], "path", 1024)
+      assertNotSensitivePath(path)
+      const line = requireInt(params[1], 1, 1_000_000, "line")
+      const col = requireInt(params[2], 1, 100_000, "col")
+      const opts = isRecord(params[3])
+        ? { includeDeclaration: typeof params[3].includeDeclaration === "boolean" ? params[3].includeDeclaration : undefined }
+        : undefined
+      return handlers.lspReferences ? handlers.lspReferences(path, line, col, opts) : []
+    }
+    case "lsp.hover": {
+      const path = requireString(params[0], "path", 1024)
+      assertNotSensitivePath(path)
+      const line = requireInt(params[1], 1, 1_000_000, "line")
+      const col = requireInt(params[2], 1, 100_000, "col")
+      if (!handlers.lspHover) return null
+      const hover = await handlers.lspHover(path, line, col)
+      if (!hover) return null
+      return { ...hover, markdown: capReadText(hover.markdown) }
+    }
+    case "lsp.diagnostics": {
+      const path = requireString(params[0], "path", 1024)
+      assertNotSensitivePath(path)
+      return handlers.lspDiagnostics ? handlers.lspDiagnostics(path) : []
+    }
+    case "lsp.symbols": {
+      const path = requireString(params[0], "path", 1024)
+      assertNotSensitivePath(path)
+      return handlers.lspSymbols ? handlers.lspSymbols(path) : []
+    }
+    case "lsp.callHierarchy": {
+      const path = requireString(params[0], "path", 1024)
+      assertNotSensitivePath(path)
+      const line = requireInt(params[1], 1, 1_000_000, "line")
+      const col = requireInt(params[2], 1, 100_000, "col")
+      const direction = params[3] === undefined ? "both" : requireLspDirection(params[3])
+      return handlers.lspCallHierarchy
+        ? handlers.lspCallHierarchy(path, line, col, direction)
+        : { target: null, incoming: [], outgoing: [] }
     }
     case "buffers.list":
       return handlers.buffersList ? handlers.buffersList() : []
@@ -219,6 +377,13 @@ function requireInt(value: unknown, min: number, max: number, field: string): nu
 function optionalInt(value: unknown, min: number, max: number): number | undefined {
   if (value === undefined) return undefined
   return requireInt(value, min, max, "option")
+}
+
+function requireLspDirection(value: unknown): "incoming" | "outgoing" | "both" {
+  if (value === "incoming" || value === "outgoing" || value === "both") {
+    return value
+  }
+  throw new TypeError("direction must be 'incoming', 'outgoing', or 'both'")
 }
 
 const MAX_SDK_READ_CHARS = 64 * 1024
