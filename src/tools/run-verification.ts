@@ -1,6 +1,9 @@
 import type { NativeTool } from "@nifrajs/coding-agent"
 import { runNifraVerification } from "@nifrajs/coding-agent"
 import type { WorkspacePolicy } from "../workspace/policy.ts"
+import { condenseWithPith } from "./pith-condenser.ts"
+
+const VERIFICATION_CONDENSE_BUDGET_BYTES = 16 * 1024
 
 export function createRunVerificationTool(
   policy: WorkspacePolicy,
@@ -19,8 +22,26 @@ export function createRunVerificationTool(
         timeoutMs: 120_000,
         maxOutputBytes: 64 * 1024,
       })
+      const commandHint = options.command ?? name
+      const rawOutput = rest.output
+      const condensed =
+        rawOutput === undefined
+          ? null
+          : await condenseWithPith({
+              text: rawOutput,
+              commandHint,
+              budgetBytes: VERIFICATION_CONDENSE_BUDGET_BYTES,
+            })
+      const useCondensed =
+        condensed !== null && condensed.condensed && rawOutput !== undefined && condensed.text.length < rawOutput.length
       // `ok` and `status` lead, as `run_command`'s do: the backend reads them from the result text.
-      return { ok, status, ...rest }
+      return {
+        ok,
+        status,
+        ...rest,
+        ...(useCondensed ? { output: condensed.text, condensed: true } : {}),
+        ...(useCondensed && condensed.artifactId !== null ? { artifactId: condensed.artifactId } : {}),
+      }
     },
   }
 }

@@ -4,7 +4,9 @@ import { homedir } from "node:os"
 import { dirname, resolve } from "node:path"
 import { CLAUDE_AGENT_SDK, claudeAgentSdkInstallCommand, claudeAgentSdkSource, claudeAgentSdkStatus, type ClaudeAgentSdkSource } from "./backend/claude-agent-sdk.ts"
 import { HARNESS_PROBE_TARGETS, probeHarness, type HarnessProbe, type HarnessProbeTarget } from "./harness/detect.ts"
+import { resolveFcgBinary } from "./lsp/fcg-lsp-client.ts"
 import { listCliSessions } from "./sessions-cli.ts"
+import { isPithEnabled, resolvePithBinary } from "./tools/pith-condenser.ts"
 import { RUNRAIL_VERSION } from "./version.ts"
 import { filteredEnvironment } from "./workspace/policy.ts"
 
@@ -21,6 +23,12 @@ export interface DoctorCheck {
   readonly detail: string
 }
 
+export interface OptionalToolAnswer {
+  readonly installed: boolean
+  readonly disabled?: boolean
+  readonly version?: string
+}
+
 export interface DoctorOptions {
   /** A project folder to check as well. */
   readonly cwd?: string
@@ -31,6 +39,8 @@ export interface DoctorOptions {
   readonly bunVersion?: string
   readonly probe?: (target: HarnessProbeTarget) => Promise<HarnessProbe>
   readonly gitVersion?: (cwd?: string) => Promise<GitAnswer>
+  readonly pithStatus?: () => Promise<OptionalToolAnswer>
+  readonly fcgStatus?: () => Promise<OptionalToolAnswer>
   readonly agentSdk?: () => ClaudeAgentSdkSource
   readonly agentSdkInstallCommand?: string
   /** The command that downloads it, as `claude.sdk.status` gives it; `null` for none. */
@@ -50,12 +60,16 @@ export async function runDoctor(options: DoctorOptions): Promise<readonly Doctor
   const probe = options.probe ?? ((target: HarnessProbeTarget) => probeHarness(target, { models: false, timeoutMs: COMMAND_TIMEOUT_MS }).catch((): HarnessProbe => ({ installed: false })))
   const git = options.gitVersion ?? askGit
   const sdk = (options.agentSdk ?? claudeAgentSdkSource)()
-  const [tools, gitAnswer, accounts, sessions, saved] = await Promise.all([
+  const pithCheck = options.pithStatus ?? probePith
+  const fcgCheck = options.fcgStatus ?? probeFcg
+  const [tools, gitAnswer, accounts, sessions, saved, pithAnswer, fcgAnswer] = await Promise.all([
     Promise.all(HARNESS_PROBE_TARGETS.map(async (target) => [target, await probe(target)] as const)),
     git(options.cwd),
     writable(options.accountsDir),
     writable(options.sessionsDir),
     listCliSessions(options.sessionsDir).then((list) => list.length, () => undefined),
+    pithCheck(),
+    fcgCheck(),
   ])
   const bun = options.bunVersion ?? Bun.version
   const checks: DoctorCheck[] = [
@@ -78,6 +92,8 @@ export async function runDoctor(options: DoctorOptions): Promise<readonly Doctor
   const claudeInstalled = tools.some(([target, found]) => target === "claude-code" && found.installed)
   const download = options.agentSdkDownloadCommand === undefined ? claudeAgentSdkStatus().downloadCommand : options.agentSdkDownloadCommand ?? undefined
   checks.push(agentSdkCheck(sdk, claudeInstalled, options.agentSdkInstallCommand ?? claudeAgentSdkInstallCommand(), download))
+  checks.push(optionalBinaryCheck("pith", pithAnswer, "RUNRAIL_PITH_BIN", "condenses large command outputs"))
+  checks.push(optionalBinaryCheck("fcg", fcgAnswer, "RUNRAIL_FCG_BIN", "enables code-graph Code Mode queries"))
   if (options.cwd !== undefined) {
     checks.push(gitAnswer.inRepository === true
       ? { name: "Project", level: "ok", detail: `${tilde(options.cwd)} is a git repository` }
@@ -166,4 +182,30 @@ function atLeast(version: string, minimum: string): boolean {
 function tilde(path: string): string {
   const home = homedir()
   return path === home || path.startsWith(`${home}/`) ? `~${path.slice(home.length)}` : path
+}
+
+function optionalBinaryCheck(name: string, found: OptionalToolAnswer, envVar: string, purpose: string): DoctorCheck {
+  if (found.disabled === true) return { name, level: "off", detail: `disabled via env (${purpose})` }
+  if (!found.installed) return { name, level: "off", detail: `not installed (optional; set ${envVar} or install ${name} on PATH; ${purpose})` }
+  return { name, level: "ok", detail: found.version ?? "installed" }
+}
+
+async function probePith(): Promise<OptionalToolAnswer> {
+  if (!isPithEnabled()) return { installed: false, disabled: true }
+  const env = filteredEnvironment()
+  const candidate = resolvePithBinary(process.env)
+  const path = candidate.includes("/") ? candidate : Bun.which(candidate, { PATH: env.PATH ?? "" })
+  if (!path) return { installed: false }
+  const exists = await access(path, constants.X_OK).then(() => true, () => false)
+  if (!exists) return { installed: false }
+  const version = (await run([path, "--version"], env))?.match(/\d+\.\d+(?:\.\d+)?/)?.[0]
+  return { installed: true, ...(version === undefined ? {} : { version }) }
+}
+
+async function probeFcg(): Promise<OptionalToolAnswer> {
+  const env = filteredEnvironment()
+  const path = resolveFcgBinary(process.env)
+  if (!path) return { installed: false }
+  const version = (await run([path, "--version"], env))?.match(/\d+\.\d+(?:\.\d+)?/)?.[0]
+  return { installed: true, ...(version === undefined ? {} : { version }) }
 }

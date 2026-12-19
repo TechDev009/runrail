@@ -207,4 +207,58 @@ describe("Code-Mode isolated worker sandbox", () => {
     expect(secretPatch.ok).toBe(false)
     expect(secretPatch.error).toContain("CODEMODE_SENSITIVE_PATH")
   })
+
+  test("supports fcg.explore and preview-only fcg.editBatch with bounds and sensitive-path checks", async () => {
+    const result = await runCodeMode({
+      policy,
+      handlers: {
+        fcgExplore: async (query, opts) => ({
+          query,
+          text: `explore:${query}:${opts?.maxTokens ?? 0}`,
+          truncated: false,
+        }),
+        fcgEditBatch: async (ops, opts) => ({
+          applied: false,
+          totalOps: ops.length,
+          diff: `diff:${ops[0]?.target}:${opts?.check === true}`,
+          diagnostics: "diagnostics: ok (0 new errors)",
+        }),
+      },
+      script: `
+        const ex = await sdk.fcg.explore("greeting", { maxTokens: 1200 });
+        const batch = await sdk.fcg.editBatch(
+          [{ target: "hello.ts#greeting", op: "replace", body: "export const greeting = 'yo'" }],
+          { check: true }
+        );
+        return { ex, batch };
+      `,
+    })
+    expect(result.ok).toBe(true)
+    expect(result.result).toEqual({
+      ex: { query: "greeting", text: "explore:greeting:1200", truncated: false },
+      batch: {
+        applied: false,
+        totalOps: 1,
+        diff: "diff:hello.ts#greeting:true",
+        diagnostics: "diagnostics: ok (0 new errors)",
+      },
+    })
+
+    const secretBatch = await runCodeMode({
+      policy,
+      script: `return await sdk.fcg.editBatch([{ target: ".env#SECRET", op: "delete" }]);`,
+    })
+    expect(secretBatch.ok).toBe(false)
+    expect(secretBatch.error).toContain("CODEMODE_SENSITIVE_PATH")
+
+    const tooManyOps = await runCodeMode({
+      policy,
+      script: `
+        const ops = Array.from({ length: 33 }, (_, i) => ({ target: "hello.ts#sym" + i, op: "delete" }));
+        return await sdk.fcg.editBatch(ops);
+      `,
+    })
+    expect(tooManyOps.ok).toBe(false)
+    expect(tooManyOps.error).toContain("at most 32 ops")
+  })
 })

@@ -299,3 +299,9 @@ export {
   resolveFcgBinary,
 } from "./lsp/fcg-lsp-client.ts"
 export type { FcgLspClientOptions } from "./lsp/fcg-lsp-client.ts"
+export {
+  FcgCliClient,
+  createDefaultCodeModeHandlers,
+  createFcgCodeModeHandlers,
+} from "./lsp/fcg-client.ts"
+export type { DefaultCodeModeHandlersHandle, FcgCliClientOptions } from "./lsp/fcg-client.ts"

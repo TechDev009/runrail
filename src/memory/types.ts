@@ -3,7 +3,7 @@
  * default, or in an external memory server reached over MCP.
  */
 
-/** `person`, or `project:<16 hex>` from the project's root. */
+/** `person`, `project:<16 hex>` from the project's root, or `bot:<id>` for an isolated bot. */
 export type MemoryScope = string
 
 export type MemorySourceKind = "manual" | "suggested" | "folder" | "github" | "feed"

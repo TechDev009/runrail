@@ -8,7 +8,7 @@ import { decodeSse } from "./sse.ts"
 import { resolveProviderTarget, type ProviderTarget } from "./presets.ts"
 import type { ProviderContentModelPort, ProviderModelAdapter, ProviderModelOptions, ProviderModelPort, ProviderModelUsage } from "./types.ts"
 import { modelToolDescriptions, toolInputSchema } from "../tools/schemas.ts"
-import { ConversationWindow, SHORTENED_TOOL_RESULT, ToolCallMemory, conversationChars, restoredToolCall, shortenText, shortenToolInput, toolResultText, type ConversationEntry, type RestoredToolCall } from "./tool-history.ts"
+import { ConversationWindow, ToolCallMemory, canonicalizeJson, canonicalizeTools, conversationChars, maskToolResult, restoredToolCall, shortenText, shortenToolInput, toolResultText, type ConversationEntry, type RestoredToolCall } from "./tool-history.ts"
 
 /**
  * The assistant content blocks of a turn that ended in a tool call, as the API returned them:
@@ -278,7 +278,7 @@ function buildAnthropicBody(options: ProviderModelOptions & { readonly thinking?
       if (message.text.length > 0) messages.push({ role: "assistant", content: short ? shortenText(message.text) : message.text })
     } else {
       const name = message.name ?? "tool"
-      const result = short ? SHORTENED_TOOL_RESULT : message.text
+      const result = short ? maskToolResult(message.text) : message.text
       const blocks = turn.live !== undefined ? (short ? shortenBlocks(turn.live) : turn.live) : turn.restored !== undefined ? restoredBlocks(name, turn.ordinal, turn.restored, short) : undefined
       const call = blocks?.find((block) => block.type === "tool_use")
       if (blocks === undefined || call === undefined) messages.push({ role: "user", content: toolResultText(name, result) })
@@ -286,7 +286,11 @@ function buildAnthropicBody(options: ProviderModelOptions & { readonly thinking?
     }
   }
   const descriptions = modelToolDescriptions(request.tools.map((tool) => tool.description))
-  const tools: Record<string, unknown>[] = request.tools.map((tool, index) => ({ name: tool.name, description: descriptions[index], input_schema: toolInputSchema(tool.name) }))
+  const tools: Record<string, unknown>[] = canonicalizeTools(request.tools, descriptions).map(({ tool, description }) => ({
+    name: tool.name,
+    description,
+    input_schema: canonicalizeJson(toolInputSchema(tool.name)),
+  }))
   const system = typeof request.system === "string" && request.system.length > 0 ? request.system : undefined
   if (attempt.cache) {
     // The tool list comes before the instructions in what is cached, so one mark covers both.

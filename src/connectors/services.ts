@@ -56,6 +56,25 @@ export function createGitHubConnector(options: ServiceConnectorOptions): Connect
       retryable: true,
     },
     {
+      name: "getIssue",
+      description: "Read a single GitHub issue by number.",
+      kind: "read",
+      capabilities: ["connector.read"],
+      method: "GET",
+      path: (input) => `/repos/${repositoryPath(input)}/issues/${String(issueNumber(input))}`,
+      retryable: true,
+    },
+    {
+      name: "listIssueComments",
+      description: "List comments on a GitHub issue.",
+      kind: "read",
+      capabilities: ["connector.read"],
+      method: "GET",
+      path: (input) => `/repos/${repositoryPath(input)}/issues/${String(issueNumber(input))}/comments`,
+      query: (input) => ({ per_page: boundedOptional(record(input).limit, 1, 100, "limit") ?? 30 }),
+      retryable: true,
+    },
+    {
       name: "createIssue",
       description: "Create a GitHub issue after approval.",
       kind: "write",
@@ -65,7 +84,68 @@ export function createGitHubConnector(options: ServiceConnectorOptions): Connect
       path: (input) => `/repos/${repositoryPath(input)}/issues`,
       body: (input) => {
         const value = record(input)
-        return { title: requiredText(value.title, "title", 256), ...(multilineText(value.body, "body", 65_536) === undefined ? {} : { body: multilineText(value.body, "body", 65_536) }), ...(value.labels === undefined ? {} : { labels: textList(value.labels, "labels", 16, 128) }) }
+        const body = multilineText(value.body, "body", 65_536)
+        return {
+          title: requiredText(value.title, "title", 256),
+          ...(body === undefined ? {} : { body }),
+          ...(value.labels === undefined ? {} : { labels: textList(value.labels, "labels", 16, 128) }),
+          ...(value.assignees === undefined ? {} : { assignees: loginList(value.assignees, "assignees", 16) }),
+        }
+      },
+    },
+    {
+      name: "editIssue",
+      description: "Edit a GitHub issue after approval.",
+      kind: "write",
+      capabilities: ["connector.write"],
+      requiresApproval: true,
+      method: "PATCH",
+      path: (input) => `/repos/${repositoryPath(input)}/issues/${String(issueNumber(input))}`,
+      body: (input) => {
+        const value = record(input)
+        const title = value.title === undefined ? undefined : requiredText(value.title, "title", 256)
+        const body = multilineText(value.body, "body", 65_536)
+        const state = optionalChoice(value.state, ["open", "closed"], "state")
+        const stateReason = optionalChoice(value.stateReason, ["completed", "not_planned", "reopened"], "stateReason")
+        const labels = value.labels === undefined ? undefined : textList(value.labels, "labels", 16, 128)
+        const assignees = value.assignees === undefined ? undefined : loginList(value.assignees, "assignees", 16)
+        if (title === undefined && body === undefined && state === undefined && stateReason === undefined && labels === undefined && assignees === undefined) {
+          throw new ConnectorError("CONNECTOR_INVALID", "connector editIssue requires at least one field to update")
+        }
+        return {
+          ...(title === undefined ? {} : { title }),
+          ...(body === undefined ? {} : { body }),
+          ...(state === undefined ? {} : { state }),
+          ...(stateReason === undefined ? {} : { state_reason: stateReason }),
+          ...(labels === undefined ? {} : { labels }),
+          ...(assignees === undefined ? {} : { assignees }),
+        }
+      },
+    },
+    {
+      name: "commentIssue",
+      description: "Post a comment on a GitHub issue after approval.",
+      kind: "write",
+      capabilities: ["connector.write"],
+      requiresApproval: true,
+      method: "POST",
+      path: (input) => `/repos/${repositoryPath(input)}/issues/${String(issueNumber(input))}/comments`,
+      body: (input) => ({ body: requiredMultiline(record(input).body, "body", 65_536) }),
+    },
+    {
+      name: "setIssueState",
+      description: "Close or reopen a GitHub issue after approval.",
+      kind: "write",
+      capabilities: ["connector.write"],
+      requiresApproval: true,
+      method: "PATCH",
+      path: (input) => `/repos/${repositoryPath(input)}/issues/${String(issueNumber(input))}`,
+      body: (input) => {
+        const value = record(input)
+        const state = optionalChoice(value.state, ["open", "closed"], "state")
+        if (state === undefined) throw new ConnectorError("CONNECTOR_INVALID", "connector state is invalid")
+        const stateReason = optionalChoice(value.stateReason, ["completed", "not_planned", "reopened"], "stateReason")
+        return { state, ...(stateReason === undefined ? {} : { state_reason: stateReason }) }
       },
     },
     {
@@ -300,6 +380,17 @@ function segment(value: unknown, name: string): string {
   const text = requiredText(value, name, 256)
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(text)) throw new ConnectorError("CONNECTOR_INVALID", `connector ${name} is invalid`)
   return encodeURIComponent(text)
+}
+
+function issueNumber(input: unknown): number {
+  const number = boundedOptional(record(input).number, 1, 1_000_000_000, "number")
+  if (number === undefined) throw new ConnectorError("CONNECTOR_INVALID", "connector number is invalid")
+  return number
+}
+
+function loginList(value: unknown, name: string, maxItems: number): readonly string[] {
+  if (!Array.isArray(value) || value.length > maxItems || value.some((item) => typeof item !== "string" || !/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/.test(item))) throw new ConnectorError("CONNECTOR_INVALID", `connector ${name} is invalid`)
+  return Object.freeze([...value])
 }
 
 function textList(value: unknown, name: string, maxItems: number, maxLength: number): readonly string[] {

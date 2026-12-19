@@ -83,13 +83,23 @@ const text = (description: string, maxLength = 4_096) => ({ type: "string", maxL
 const limit = (max: number) => ({ type: "integer", minimum: 1, maximum: max, description: "How many to return." })
 const OWNER = text("Repository owner.", 100)
 const REPO = text("Repository name.", 100)
+const ISSUE_NUMBER = { type: "integer", minimum: 1, maximum: 1_000_000_000, description: "Issue number." }
 const STATE = { type: "string", enum: ["open", "closed", "all"] }
+const ISSUE_WRITE_STATE = { type: "string", enum: ["open", "closed"] }
+const STATE_REASON = { type: "string", enum: ["completed", "not_planned", "reopened"] }
+const LABELS = { type: "array", items: text("Label.", 128), maxItems: 16 }
+const ASSIGNEES = { type: "array", items: text("GitHub login.", 39), maxItems: 16 }
 
 /** The input each built-in action takes, as JSON Schema, for routes that need one. */
 const INPUT_SCHEMAS: Readonly<Record<string, Readonly<Record<string, unknown>>>> = {
   "github.searchIssues": object({ query: text("GitHub search query."), owner: OWNER, repo: REPO, limit: limit(100) }, ["query"]),
   "github.listIssues": object({ owner: OWNER, repo: REPO, state: STATE, limit: limit(100) }, ["owner", "repo"]),
-  "github.createIssue": object({ owner: OWNER, repo: REPO, title: text("Title.", 256), body: text("Body in Markdown.", 65_536), labels: { type: "array", items: text("Label.", 128), maxItems: 16 } }, ["owner", "repo", "title"]),
+  "github.getIssue": object({ owner: OWNER, repo: REPO, number: ISSUE_NUMBER }, ["owner", "repo", "number"]),
+  "github.listIssueComments": object({ owner: OWNER, repo: REPO, number: ISSUE_NUMBER, limit: limit(100) }, ["owner", "repo", "number"]),
+  "github.createIssue": object({ owner: OWNER, repo: REPO, title: text("Title.", 256), body: text("Body in Markdown.", 65_536), labels: LABELS, assignees: ASSIGNEES }, ["owner", "repo", "title"]),
+  "github.editIssue": object({ owner: OWNER, repo: REPO, number: ISSUE_NUMBER, title: text("Title.", 256), body: text("Body in Markdown.", 65_536), state: ISSUE_WRITE_STATE, stateReason: STATE_REASON, labels: LABELS, assignees: ASSIGNEES }, ["owner", "repo", "number"]),
+  "github.commentIssue": object({ owner: OWNER, repo: REPO, number: ISSUE_NUMBER, body: text("Comment body in Markdown.", 65_536) }, ["owner", "repo", "number", "body"]),
+  "github.setIssueState": object({ owner: OWNER, repo: REPO, number: ISSUE_NUMBER, state: ISSUE_WRITE_STATE, stateReason: STATE_REASON }, ["owner", "repo", "number", "state"]),
   "github.listPullRequests": object({ owner: OWNER, repo: REPO, state: STATE, head: text("owner:branch", 256), base: text("Base branch.", 256), limit: limit(100) }, ["owner", "repo"]),
   "github.createPullRequest": object({ owner: OWNER, repo: REPO, title: text("Title.", 256), body: text("Body in Markdown.", 65_536), head: text("owner:branch or branch", 256), base: text("Base branch.", 256), draft: { type: "boolean" } }, ["owner", "repo", "title", "head", "base"]),
   "linear.searchIssues": object({ query: text("Text to search for."), limit: limit(100) }, ["query"]),

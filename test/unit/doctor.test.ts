@@ -25,6 +25,8 @@ function options(overrides: Partial<DoctorOptions> = {}): DoctorOptions {
     bunVersion: "1.4.2",
     probe: async (target) => tools[target] ?? { installed: false },
     gitVersion: async (cwd) => ({ version: "2.50.1", ...(cwd === undefined ? {} : { inRepository: false }) }),
+    pithStatus: async () => ({ installed: false }),
+    fcgStatus: async () => ({ installed: false }),
     agentSdk: () => "missing",
     agentSdkDownloadCommand: null,
     ...overrides,
@@ -75,4 +77,20 @@ test("a missing SDK says how to install it; one not downloaded yet names the com
   const command = (await runDoctor(options({ agentSdk: () => "installable", agentSdkDownloadCommand: "runrail sdk install" }))).find((check) => check.name === "Claude Agent SDK")
   expect(command?.detail).toBe("not downloaded yet, so Claude Code runs in print mode and cannot ask before tools. Download it with: runrail sdk install (https://www.npmjs.com/package/@anthropic-ai/claude-agent-sdk)")
   expect((await runDoctor(options({ agentSdk: () => "downloaded" }))).find((check) => check.name === "Claude Agent SDK")?.level).toBe("ok")
+})
+
+test("optional pith and fcg checks stay off when absent and ok when present", async () => {
+  const absent = await runDoctor(options())
+  expect(absent.find((check) => check.name === "pith")?.level).toBe("off")
+  expect(absent.find((check) => check.name === "fcg")?.level).toBe("off")
+  expect(absent.find((check) => check.name === "pith")?.detail).toContain("RUNRAIL_PITH_BIN")
+  expect(absent.find((check) => check.name === "fcg")?.detail).toContain("RUNRAIL_FCG_BIN")
+  expect(doctorText(absent)).toContain("Ready, with 2 warnings.")
+
+  const present = await runDoctor(options({
+    pithStatus: async () => ({ installed: true, version: "0.2.0" }),
+    fcgStatus: async () => ({ installed: true, version: "0.6.0" }),
+  }))
+  expect(present.find((check) => check.name === "pith")).toEqual({ name: "pith", level: "ok", detail: "0.2.0" })
+  expect(present.find((check) => check.name === "fcg")).toEqual({ name: "fcg", level: "ok", detail: "0.6.0" })
 })

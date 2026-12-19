@@ -13,6 +13,7 @@ import { createRunVerificationTool } from "./run-verification.ts"
 import { createSearchFilesTool } from "./search-files.ts"
 import { createUpdatePlanTool } from "./update-plan.ts"
 import { createWriteFileTool } from "./write-file.ts"
+import { ToolLoopGuard } from "./loop-guard.ts"
 
 export interface ToolCatalogOptions {
   readonly allowWrite?: boolean
@@ -21,10 +22,12 @@ export interface ToolCatalogOptions {
   /** Lets `run_command` start background commands, read with `command_output` and ended with `command_stop`. */
   readonly background?: NativeBackgroundCommands
   readonly codeModeHandlers?: CodeModeHostHandlers
+  /** Set `false` to disable repeated-failure short-circuiting on catalog tools. */
+  readonly loopGuard?: boolean | { readonly maxRepeats?: number }
 }
 
 export function createToolCatalog(policy: WorkspacePolicy, options: ToolCatalogOptions = {}): readonly NativeTool[] {
-  return Object.freeze([
+  const rawTools: readonly NativeTool[] = [
     createReadFileTool(policy),
     createApplyPatchTool(policy, { allowWrite: options.allowWrite }),
     createWriteFileTool(policy, { allowWrite: options.allowWrite }),
@@ -40,5 +43,16 @@ export function createToolCatalog(policy: WorkspacePolicy, options: ToolCatalogO
     }),
     createCodeModeTool(policy, { handlers: options.codeModeHandlers }),
     createUpdatePlanTool(),
-  ])
+  ]
+  if (options.loopGuard === false) return Object.freeze(rawTools)
+  const guard = new ToolLoopGuard(typeof options.loopGuard === "object" ? options.loopGuard : undefined)
+  return Object.freeze(rawTools.map((tool) => guard.wrap(tool)))
 }
+
+export {
+  DEFAULT_CORE_TOOL_NAMES,
+  LOAD_TOOLS_NAME,
+  createDeferredToolCatalog,
+  type DeferredToolCatalog,
+  type DeferredToolCatalogOptions,
+} from "./deferred.ts"
