@@ -124,10 +124,15 @@ describe("BotStore", () => {
       await mkdir(botsDir, { recursive: true })
       await mkdir(outside, { recursive: true })
       await writeFile(join(outside, "bot.json"), JSON.stringify({ id: "escape", name: "Escape" }))
+    await writeFile(join(outside, "linked.json"), JSON.stringify({ id: "linked", name: "Linked" }))
       await symlink(outside, join(botsDir, "escape"))
+    const linkedDir = join(botsDir, "linked")
+    await mkdir(linkedDir)
+    await symlink(join(outside, "linked.json"), join(linkedDir, "bot.json"))
 
       const store = new BotStore(botsDir)
       await expect(store.get("escape")).rejects.toThrow(BotError)
+    await expect(store.get("linked")).rejects.toThrow(BotError)
       await expect(store.get("../outside")).rejects.toThrow(BotError)
 
       const tampered = join(botsDir, "spoof")

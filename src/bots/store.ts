@@ -1,4 +1,5 @@
-import { lstat, mkdir, readdir, readFile, rm } from "node:fs/promises"
+import { constants } from "node:fs"
+import { lstat, mkdir, open, readFile, readdir, rm } from "node:fs/promises"
 import { join, resolve, sep } from "node:path"
 import { FileLockError, withFileLock } from "../auth/lock.ts"
 import { writeFileAtomic } from "../runtime/atomic-write.ts"
@@ -299,13 +300,32 @@ export class BotStore {
     const dir = await this.#verifiedBotDir(id)
     const manifestPath = join(dir, MANIFEST_FILE)
     let text: string
+    let file: Awaited<ReturnType<typeof open>> | undefined
     try {
-      const stat = await lstat(manifestPath)
-      if (stat.isSymbolicLink() || !stat.isFile()) return undefined
-      text = await readFile(manifestPath, "utf8")
+      file = await open(manifestPath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
+      const [openedStat, pathStat] = await Promise.all([file.stat(), lstat(manifestPath)])
+      if (
+        !openedStat.isFile() ||
+        pathStat.isSymbolicLink() ||
+        !pathStat.isFile() ||
+        openedStat.dev !== pathStat.dev ||
+        openedStat.ino !== pathStat.ino
+      ) {
+        return undefined
+      }
+      text = await file.readFile("utf8")
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined
+      const code = (error as NodeJS.ErrnoException).code
+      if (code === "ENOENT" || code === "ELOOP") return undefined
       throw new BotError("BOT_STORE_FAILED", "the bot manifest could not be read")
+    } finally {
+      if (file !== undefined) {
+        try {
+          await file.close()
+        } catch {
+          throw new BotError("BOT_STORE_FAILED", "the bot manifest could not be closed")
+        }
+      }
     }
     let parsed: unknown
     try {
