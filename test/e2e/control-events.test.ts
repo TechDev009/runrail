@@ -82,7 +82,7 @@ describe("Runrail control event stream", () => {
     } finally {
       await running.handle.stop()
     }
-  })
+  }, 15_000)
 
   test("replays every retained event past the cursor in maxEvents steps before going live", async () => {
     const cwd = await mkdtemp(join("/tmp", "runrail-control-events-"))

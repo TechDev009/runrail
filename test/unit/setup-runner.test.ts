@@ -240,6 +240,7 @@ test("a run the person started is saved as it goes, outlives a closed engine, an
     expect(reviewer.waiting).toMatchObject({ role: "reviewer" })
     expect(reviewer.waiting?.kind === "turn" && reviewer.waiting.prompt.startsWith("Runrail restarted")).toBe(false)
     expect(await settle(second, runId)).toMatchObject({ state: "succeeded", turns: 5, tokens: 2_100, worktree: "wt-run" })
+    await second.settled(runId)
     // An ended run leaves nothing behind, and a second restore finds nothing.
     expect(await readdir(saveDir)).toEqual([])
     expect(await new SetupRuns({ check: async () => passed(true), saveDir, root: "/work/app" }).restore()).toEqual([])
