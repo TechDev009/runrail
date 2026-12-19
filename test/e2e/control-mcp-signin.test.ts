@@ -27,10 +27,15 @@ async function secret(running: Running, body: Record<string, unknown>): Promise<
 }
 
 async function finish(running: Running, mock: ReturnType<typeof startMockMcpOAuth>, started: Reply): Promise<string> {
-  const snapshot = started.body.result as { loginId: string; events: { type: string; url?: string }[] }
+  const snapshot = started.body.result as { loginId: string; lastSeq: number; events: { type: string; url?: string }[] }
   await (await mock.visit(snapshot.events.find((event) => event.type === "open-url")!.url!)).text()
   let state = ""
-  for (let tries = 0; tries < 50 && !["done", "failed"].includes(state); tries += 1) state = ((await rpc(running, "auth.login.status", { loginId: snapshot.loginId, waitMs: 200 })).body.result as { state: string }).state
+  let afterSeq = snapshot.lastSeq
+  for (let tries = 0; tries < 50 && !["done", "failed"].includes(state); tries += 1) {
+    const status = (await rpc(running, "auth.login.status", { loginId: snapshot.loginId, afterSeq, waitMs: 200 })).body.result as { state: string; lastSeq: number }
+    state = status.state
+    afterSeq = status.lastSeq
+  }
   return state
 }
 
@@ -67,7 +72,7 @@ test("an MCP server that wants a sign-in: refused until signed in through the co
 
   const started = await rpc(running, "auth.mcp.start", { url: mock.mcpUrl, name: "docs" })
   expect(started.status).toBe(200)
-  const snapshot = started.body.result as { loginId: string; flow: string; accountId: string; events: { type: string; url?: string }[] }
+  const snapshot = started.body.result as { loginId: string; flow: string; accountId: string; lastSeq: number; events: { type: string; url?: string }[] }
   // The host opens only a page on a host the running sign-in names.
   const flows = (await rpc(running, "auth.flows")).body.result as unknown as { id: string; browserHosts: string[] }[]
   expect(flows.find((flow) => flow.id === snapshot.flow)?.browserHosts).toEqual(["127.0.0.1"])
@@ -76,7 +81,12 @@ test("an MCP server that wants a sign-in: refused until signed in through the co
   await (await mock.visit(page!)).text()
 
   let state = ""
-  for (let tries = 0; tries < 50 && state !== "done"; tries += 1) state = ((await rpc(running, "auth.login.status", { loginId: snapshot.loginId, waitMs: 200 })).body.result as { state: string }).state
+  let afterSeq = snapshot.lastSeq
+  for (let tries = 0; tries < 50 && state !== "done"; tries += 1) {
+    const status = (await rpc(running, "auth.login.status", { loginId: snapshot.loginId, afterSeq, waitMs: 200 })).body.result as { state: string; lastSeq: number }
+    state = status.state
+    afterSeq = status.lastSeq
+  }
   expect(state).toBe("done")
   expect((await rpc(running, "auth.mcp.list")).body.result).toEqual({ servers: [{ url: mock.mcpUrl, signedIn: true, updatedAt: expect.any(Number) }] })
   expect((await rpc(running, "mcp.check", { name: "docs" })).body.result).toEqual({ name: "docs", state: "ready", tools: 1 })
