@@ -79,9 +79,9 @@ export interface SetupRunStep {
   note?: string
 }
 
-/** What started a run that is part of something larger: a workflow run's step. */
+/** What started a run that is part of something larger: a workflow or bot run. */
 export interface SetupRunOwner {
-  readonly kind: "workflow"
+  readonly kind: "workflow" | "bot"
   readonly runId: string
   readonly name: string
 }

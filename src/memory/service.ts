@@ -75,6 +75,18 @@ const MESSAGE_RECALL = 3
 const RECALL_SEARCH = 10
 const THIRD_PARTY: ReadonlySet<string> = new Set(["github", "feed"])
 
+const BOT_SCOPE_ID = /^bot:[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/
+
+export function botScope(id: string): MemoryScope {
+  const scope = `bot:${id}`
+  if (!BOT_SCOPE_ID.test(scope)) invalid("bot id must be 1-64 letters, digits, dashes or underscores")
+  return scope
+}
+
+export function isBotScope(scope: string): boolean {
+  return BOT_SCOPE_ID.test(scope)
+}
+
 export function projectScope(root: string): MemoryScope {
   return `project:${createHash("sha256").update(projectKey(root)).digest("hex").slice(0, 16)}`
 }
@@ -160,18 +172,23 @@ export class MemoryService {
   scope(name: unknown): MemoryScope {
     if (name === "person") return "person"
     if (name === "project") return this.projectScope ?? invalid("this engine has no project")
-    return invalid("scope must be project or person")
+    if (typeof name === "string" && isBotScope(name)) return name
+    return invalid("scope must be project, person, or bot:<id>")
   }
 
   scopes(names: unknown): readonly MemoryScope[] {
     if (names === undefined) return this.projectScope === undefined ? ["person"] : [this.projectScope, "person"]
-    if (!Array.isArray(names) || names.length === 0 || names.length > 2) invalid("scopes must list project, person, or both")
+    if (!Array.isArray(names) || names.length === 0 || names.length > 3) invalid("scopes must list 1 to 3 of project, person, or bot:<id>")
     return [...new Set(names.map((name) => this.scope(name)))]
   }
 
-  /** `project` or `person` for a stored scope; another project's scope reads as `other`. */
-  scopeName(scope: MemoryScope): ScopeName | "other" | "external" {
-    return scope === "person" ? "person" : scope === this.projectScope ? "project" : scope === "external" ? "external" : "other"
+  /** `project` or `person` for a stored scope; a bot scope returns `bot:<id>`; another project's scope reads as `other`. */
+  scopeName(scope: MemoryScope): ScopeName | "other" | "external" | `bot:${string}` {
+    if (scope === "person") return "person"
+    if (scope === this.projectScope) return "project"
+    if (scope === "external") return "external"
+    if (isBotScope(scope)) return scope as `bot:${string}`
+    return "other"
   }
 
   async settings(): Promise<MemorySettings> {

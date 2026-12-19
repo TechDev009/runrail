@@ -5,6 +5,7 @@ import { BackgroundCommandError, type NativeBackgroundCommands } from "../backgr
 import { terminateProcessTree } from "../backend/process-tree.ts"
 import type { WorkspacePolicy } from "../workspace/policy.ts"
 import { DEFAULT_MAX_TOOL_OUTPUT_BYTES, filteredEnvironment } from "../workspace/policy.ts"
+import { condenseWithPith } from "./pith-condenser.ts"
 
 export interface RunCommandInput {
   readonly program: string
@@ -35,7 +36,7 @@ export function createRunCommandTool(policy: WorkspacePolicy, background?: Nativ
   }
 }
 
-/** Reads what a background command printed. */
+/** Reads what a background command printed, condensing large tails via `pith` when available. */
 export function createCommandOutputTool(background: NativeBackgroundCommands): NativeTool {
   return {
     name: "command_output",
@@ -45,10 +46,25 @@ export function createCommandOutputTool(background: NativeBackgroundCommands): N
     execute: async (input) => {
       const value = commandInput(input, "command_output")
       const afterSeq = value.afterSeq === undefined ? 0 : bounded(value.afterSeq, 0, Number.MAX_SAFE_INTEGER, "afterSeq")
-      return background.output(value.id, afterSeq)
+      const output = background.output(value.id, afterSeq)
+      const condensed = await condenseWithPith({
+        text: output.text,
+        budgetBytes: BACKGROUND_CONDENSE_BUDGET_BYTES,
+      })
+      if (condensed !== null && condensed.condensed && condensed.text.length < output.text.length) {
+        return {
+          ...output,
+          text: condensed.text,
+          condensed: true,
+          ...(condensed.artifactId === null ? {} : { artifactId: condensed.artifactId }),
+        }
+      }
+      return output
     },
   }
 }
+
+const BACKGROUND_CONDENSE_BUDGET_BYTES = 16 * 1024
 
 /** Ends a background command and its child processes. */
 export function createCommandStopTool(background: NativeBackgroundCommands): NativeTool {
@@ -96,6 +112,8 @@ async function runCommand(
   readonly truncated: boolean
   readonly timedOut: boolean
   readonly cancelled: boolean
+  readonly condensed?: boolean
+  readonly artifactId?: string
 }> {
   if (signal.aborted) throw new Error("run_command cancelled before start")
   // Its own process group, so a timeout or cancel ends every process it started, not just this one.
@@ -122,24 +140,45 @@ async function runCommand(
   }
   signal.addEventListener("abort", abort, { once: true })
   try {
-    const perStream = Math.max(1, Math.floor((input.maxOutputBytes ?? DEFAULT_MAX_TOOL_OUTPUT_BYTES) / 2))
+    const budget = input.maxOutputBytes ?? DEFAULT_MAX_TOOL_OUTPUT_BYTES
+    const perStream = Math.max(1, Math.floor(budget / 2))
     const reading = Promise.all([readBoundedText(child.stdout, perStream), readBoundedText(child.stderr, perStream)])
     const status = await child.exited
     // A helper the command left behind can hold its output open; it ends with the command.
     if (!(await Promise.race([reading.then(() => true), delay(OUTPUT_DRAIN_MS).then(() => false)]))) await stop()
     const [stdout, stderr] = await reading
-    const output = `${stdout.text}${stderr.text}`
+    const commandHint = [input.program, ...(input.args ?? [])].join(" ")
+    const [stdoutCondensed, stderrCondensed] = await Promise.all([
+      condenseWithPith({ text: stdout.text, commandHint, budgetBytes: perStream }),
+      condenseWithPith({ text: stderr.text, commandHint, budgetBytes: perStream }),
+    ])
+    const useCondensedStdout = Boolean(
+      stdoutCondensed?.condensed && stdoutCondensed.text.length < stdout.text.length,
+    )
+    const useCondensedStderr = Boolean(
+      stderrCondensed?.condensed && stderrCondensed.text.length < stderr.text.length,
+    )
+    const finalStdout = useCondensedStdout && stdoutCondensed ? stdoutCondensed.text : stdout.text
+    const finalStderr = useCondensedStderr && stderrCondensed ? stderrCondensed.text : stderr.text
+    const condensed = useCondensedStdout || useCondensedStderr
+    const artifactId =
+      (useCondensedStdout ? stdoutCondensed?.artifactId : null) ??
+      (useCondensedStderr ? stderrCondensed?.artifactId : null) ??
+      undefined
+    const output = `${finalStdout}${finalStderr}`
     // `ok` and `status` lead: the backend reads them from the head of the result text, which the loop may cut short.
     return {
       ok: !timedOut && !cancelled && status === 0,
       status,
       program: input.program,
       args: Object.freeze([...(input.args ?? [])]),
-      ...(stdout.text.length === 0 ? {} : { stdout: stdout.text }),
-      ...(stderr.text.length === 0 ? {} : { stderr: stderr.text }),
-      truncated: stdout.truncated || stderr.truncated || output.length > (input.maxOutputBytes ?? DEFAULT_MAX_TOOL_OUTPUT_BYTES),
+      ...(finalStdout.length === 0 ? {} : { stdout: finalStdout }),
+      ...(finalStderr.length === 0 ? {} : { stderr: finalStderr }),
+      truncated: stdout.truncated || stderr.truncated || output.length > budget,
       timedOut,
       cancelled,
+      ...(condensed ? { condensed: true } : {}),
+      ...(artifactId === undefined ? {} : { artifactId }),
     }
   } finally {
     clearTimeout(timer)

@@ -64,6 +64,14 @@ export interface BehaviorConfig {
   readonly userSkillRoots: boolean
   /** Who may use what: this thread's grant per connector id or `mcp:<server>`; one left out is Write. */
   readonly integrations?: IntegrationGrants
+  /** Opt-in token-saving flags for Runrail's native loop. All default to `false`. */
+  readonly optimization?: BehaviorOptimizationConfig
+}
+
+export interface BehaviorOptimizationConfig {
+  readonly deferTools: boolean
+  readonly dynamicEffort: boolean
+  readonly modelTiering: boolean
 }
 
 export const DEFAULT_BEHAVIOR_CONFIG: BehaviorConfig = Object.freeze({
@@ -156,6 +164,7 @@ export async function loadBehaviorConfigFile(filePath: string, options: { readon
   const userSkillRoots = skills?.userRoots === undefined ? DEFAULT_BEHAVIOR_CONFIG.userSkillRoots : skills.userRoots
   if (typeof userSkillRoots !== "boolean") throw new BehaviorConfigError("skills user roots flag is invalid")
   const integrations = parseIntegrations(parsed.integrations)
+  const optimization = parseOptimization(parsed.optimization)
   return Object.freeze({
     mode,
     effort,
@@ -166,7 +175,20 @@ export async function loadBehaviorConfigFile(filePath: string, options: { readon
     mcpServers,
     userSkillRoots,
     ...(integrations === undefined ? {} : { integrations }),
+    ...(optimization === undefined ? {} : { optimization }),
   })
+}
+
+function parseOptimization(value: unknown): BehaviorOptimizationConfig | undefined {
+  if (value === undefined) return undefined
+  if (!isRecord(value)) throw new BehaviorConfigError("optimization is invalid")
+  const deferTools = value.deferTools === undefined ? false : value.deferTools
+  const dynamicEffort = value.dynamicEffort === undefined ? false : value.dynamicEffort
+  const modelTiering = value.modelTiering === undefined ? false : value.modelTiering
+  if (typeof deferTools !== "boolean" || typeof dynamicEffort !== "boolean" || typeof modelTiering !== "boolean") {
+    throw new BehaviorConfigError("optimization flags must be booleans")
+  }
+  return Object.freeze({ deferTools, dynamicEffort, modelTiering })
 }
 
 const INTEGRATION_KEY = /^(mcp:)?[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/

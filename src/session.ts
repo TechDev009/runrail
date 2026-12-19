@@ -96,7 +96,12 @@ import { apiRetryFrame } from "./harness/api-retry.ts"
 import { reviewFrame } from "./harness/review.ts"
 import type { ProviderModelOptions } from "./providers/types.ts"
 import { NativeBackgroundCommands } from "./background/native-commands.ts"
-import { createToolCatalog } from "./tools/catalog.ts"
+import type { CodeModeHostHandlers } from "./codemode/sdk.ts"
+import { createDefaultCodeModeHandlers } from "./lsp/fcg-client.ts"
+import { createDeferredToolCatalog, createToolCatalog, type DeferredToolCatalog, type DeferredToolCatalogOptions } from "./tools/catalog.ts"
+import { classifyTurnComplexity, resolveDynamicThinking, selectTieredModel, type DynamicThinkingOptions } from "./model/tiering.ts"
+import { EMPTY_TOKEN_SAVINGS, TokenSavingsTracker, type TokenSavingsSnapshot } from "./runtime/savings.ts"
+import { THINKING_LEVELS, type ThinkingLevel } from "./model/catalog.ts"
 import { modelToolDescriptions } from "./tools/schemas.ts"
 import type { RunrailBrowserAccess } from "./browser/bridge.ts"
 import { BROWSER_MCP_ALLOWED_TOOLS, BROWSER_MCP_HINT } from "./browser/mcp.ts"
@@ -298,6 +303,16 @@ export interface RunrailSessionOptions {
   /** The MCP servers the person signed in to; their tokens are read for each request. */
   readonly mcpSignIns?: McpSignIns
   readonly mcpVariables?: McpVariables
+  /** Optional Code-Mode SDK host handler overrides merged over the default FCG + lazy LSP handlers. */
+  readonly codeModeHandlers?: CodeModeHostHandlers
+  /** Opt-in: collapse secondary native tools behind `load_tools` to trim per-turn schema tokens. */
+  readonly deferTools?: boolean | DeferredToolCatalogOptions
+  /** Opt-in: scale native thinking effort down on simple turns (and optionally up on repeated failures). */
+  readonly dynamicEffort?: boolean | DynamicThinkingOptions
+  /** Opt-in: route simple native turns to cheaper catalog models (never overrides pinned id/tier). */
+  readonly modelTiering?: boolean
+  /** Optional shared token-savings tracker; a session creates one automatically when omitted. */
+  readonly savings?: TokenSavingsTracker
 }
 
 export interface RunrailConnectorAccess {
@@ -332,6 +347,8 @@ export interface RunrailRuntime {
   readonly connectors?: { readonly registry: ConnectorRegistry; readonly tools: readonly GrantedConnectorTool[]; readonly approvals?: ConnectorApprovals }
   /** Commands Runrail's own agent left running; stopped with the session. */
   readonly backgroundCommands?: NativeBackgroundCommands
+  /** Shuts down any lazily-spawned Code-Mode FCG/LSP worker when the session stops. */
+  readonly codeModeClose?: () => Promise<void>
   /** The extension that gives Pi the connector tools; removed with the session. */
   readonly piConnectors?: PiConnectorsExtension
   /** The behavior file's MCP servers, whether or not this backend starts them. */
@@ -348,6 +365,7 @@ export interface RunrailRuntime {
   /** Guidance joined to a running native turn; absent for backends that take none. */
   readonly steering?: SteeringModelPort
   readonly metrics?: RunrailMetrics
+  readonly savings?: TokenSavingsTracker
   readonly plugins?: PluginHostSnapshot
   readonly piExtensions?: PiExtensionHost
   readonly ui?: UiExtensionHost
@@ -506,12 +524,14 @@ export class RunrailSession {
   /** The connector calls the person approved in Claude Code's prompt, each spent by one run. */
   readonly connectorApprovals?: ConnectorApprovals
   private readonly backgroundCommands?: NativeBackgroundCommands
+  private readonly codeModeClose?: () => Promise<void>
   private readonly piConnectors?: PiConnectorsExtension
   private readonly mcpServers: readonly BehaviorMcpServer[]
   private readonly mcpSignIns: McpSignIns | undefined
   private readonly mcpVariables: McpVariables | undefined
   readonly usage?: BudgetLedger
   readonly metrics?: RunrailMetrics
+  readonly savings?: TokenSavingsTracker
   readonly plugins?: PluginHostSnapshot
   readonly piExtensions?: PiExtensionHost
   readonly ui?: UiExtensionHost
@@ -561,6 +581,7 @@ export class RunrailSession {
       readonly nifra?: NifraUse
       readonly connectors?: { readonly registry: ConnectorRegistry; readonly tools: readonly GrantedConnectorTool[]; readonly approvals?: ConnectorApprovals }
       readonly backgroundCommands?: NativeBackgroundCommands
+      readonly codeModeClose?: () => Promise<void>
       readonly piConnectors?: PiConnectorsExtension
       readonly mcpServers?: readonly BehaviorMcpServer[]
       readonly mcpSignIns?: McpSignIns
@@ -572,6 +593,7 @@ export class RunrailSession {
       readonly history?: ModelHistory
       readonly steering?: SteeringModelPort
       readonly metrics?: RunrailMetrics
+      readonly savings?: TokenSavingsTracker
       readonly plugins?: PluginHostSnapshot
       readonly piExtensions?: PiExtensionHost
       readonly ui?: UiExtensionHost
@@ -597,6 +619,7 @@ export class RunrailSession {
     this.connectorRegistry = controls.connectors?.registry
     this.connectorApprovals = controls.connectors?.approvals
     this.backgroundCommands = controls.backgroundCommands
+    this.codeModeClose = controls.codeModeClose
     this.piConnectors = controls.piConnectors
     this.mcpServers = controls.mcpServers ?? []
     this.mcpSignIns = controls.mcpSignIns
@@ -615,6 +638,7 @@ export class RunrailSession {
     }
     this.usage = controls.usage
     this.metrics = controls.metrics
+    this.savings = controls.savings
     this.plugins = controls.plugins
     this.piExtensions = controls.piExtensions
     this.releasePiRuntime = this.piExtensions?.setRuntime({
@@ -792,6 +816,10 @@ export class RunrailSession {
   /** Guidance that came after the model's last step; the caller runs it as the next turn. */
   takeUndeliveredSteers(): readonly string[] {
     return this.steering?.takeUndelivered() ?? Object.freeze([])
+  }
+
+  tokenSavings(): TokenSavingsSnapshot {
+    return this.savings?.snapshot() ?? EMPTY_TOKEN_SAVINGS
   }
 
   listModels(): readonly ModelDescriptor[] {
@@ -1103,6 +1131,7 @@ export class RunrailSession {
     await this.host.stop(reason)
     await this.mcp?.close()
     await this.backgroundCommands?.close()
+    await this.codeModeClose?.()
     await this.piConnectors?.remove()
   }
 
@@ -1145,12 +1174,14 @@ export async function createRunrailSession(options: RunrailSessionOptions): Prom
     ...(runtime.history === undefined ? {} : { history: runtime.history }),
     ...(runtime.steering === undefined ? {} : { steering: runtime.steering }),
     ...(runtime.metrics === undefined ? {} : { metrics: runtime.metrics }),
+    ...(runtime.savings === undefined ? {} : { savings: runtime.savings }),
     ...(runtime.plugins === undefined ? {} : { plugins: runtime.plugins }),
     ...(runtime.ui === undefined ? {} : { ui: runtime.ui }),
     ...(runtime.mcpPrompts === undefined ? {} : { mcpPrompts: runtime.mcpPrompts }),
     ...(runtime.mcp === undefined ? {} : { mcp: runtime.mcp }),
     ...(runtime.connectors === undefined ? {} : { connectors: runtime.connectors }),
     ...(runtime.backgroundCommands === undefined ? {} : { backgroundCommands: runtime.backgroundCommands }),
+    ...(runtime.codeModeClose === undefined ? {} : { codeModeClose: runtime.codeModeClose }),
     ...(runtime.piConnectors === undefined ? {} : { piConnectors: runtime.piConnectors }),
     ...(runtime.mcpServers === undefined ? {} : { mcpServers: runtime.mcpServers }),
     ...(runtime.mcpSignIns === undefined ? {} : { mcpSignIns: runtime.mcpSignIns }),
@@ -1188,6 +1219,7 @@ export async function createRunrailRuntime(options: RunrailSessionOptions): Prom
 async function closeRuntimeResources(runtime: RunrailRuntime): Promise<void> {
   await runtime.mcp?.close().catch(() => undefined)
   await runtime.backgroundCommands?.close().catch(() => undefined)
+  await runtime.codeModeClose?.().catch(() => undefined)
   await runtime.piConnectors?.remove().catch(() => undefined)
 }
 
@@ -1292,9 +1324,10 @@ async function buildRunrailRuntime(options: RunrailSessionOptions, owned: (() =>
   // Native turns count through the model port; Claude Code and Codex report theirs as they finish.
   const counted = options.backend === "native" || options.backend === "codex" || options.backend === "claude-code"
   const metrics = options.metrics ?? (counted ? new RunrailMetrics() : undefined)
+  const savings = options.savings ?? new TokenSavingsTracker()
   const nativeModel =
     options.backend === "native"
-      ? await createNativeModel(options, policy.root, context, plugins, metrics, behavior, policy.folders)
+      ? await createNativeModel(options, policy.root, context, plugins, metrics, behavior, policy.folders, savings)
       : undefined
   const modelPort = nativeModel === undefined || piExtensions === undefined ? nativeModel?.port : withActivePiTools(nativeModel.port, piExtensions)
   const connectorTools = connectorRegistry === undefined
@@ -1325,11 +1358,18 @@ async function buildRunrailRuntime(options: RunrailSessionOptions, owned: (() =>
   if (piConnectors !== undefined) owned.push(() => piConnectors.remove())
   const backgroundCommands = options.backend === "native" ? new NativeBackgroundCommands({ root: policy.root, ...(options.onLive === undefined ? {} : { onLive: options.onLive }) }) : undefined
   if (backgroundCommands !== undefined) owned.push(() => backgroundCommands.close())
+  const defaultCodeMode = options.backend === "native" ? createDefaultCodeModeHandlers(policy.root) : undefined
+  if (defaultCodeMode !== undefined) owned.push(() => defaultCodeMode.close())
+  const codeModeHandlers: CodeModeHostHandlers | undefined =
+    defaultCodeMode === undefined && options.codeModeHandlers === undefined
+      ? undefined
+      : { ...(defaultCodeMode?.handlers ?? {}), ...(options.codeModeHandlers ?? {}) }
   const mergedTools = mergeNativeTools([
     ...createToolCatalog(policy, {
       verificationCommand: options.verificationCommand,
       verification: options.verify,
       ...(backgroundCommands === undefined ? {} : { background: backgroundCommands }),
+      ...(codeModeHandlers === undefined ? {} : { codeModeHandlers }),
     }),
     // The context lists skills without their bodies; this is how the native loop loads one.
     ...(options.backend === "native" && skillRegistry !== undefined ? [createSkillReadTool(skillRegistry)] : []),
@@ -1346,7 +1386,25 @@ async function buildRunrailRuntime(options: RunrailSessionOptions, owned: (() =>
   // Plan mode is genuinely read-only: mutating native tools never reach the model.
   const modeTools = behavior?.mode === "plan" ? filterToolsForMode(mergedTools, behavior.mode) : mergedTools
   const admittedTools = options.allowedToolCapabilities === undefined ? modeTools : modeTools.filter((tool) => (tool.capabilities?.length ?? 0) > 0 && tool.capabilities!.every((capability) => options.allowedToolCapabilities!.includes(capability)))
-  const tools = behavior === undefined ? admittedTools : applyBehaviorToolPolicy(admittedTools, behavior, sessionApprovalRules === undefined ? {} : { sessionRules: sessionApprovalRules })
+  const policyTools = behavior === undefined ? admittedTools : applyBehaviorToolPolicy(admittedTools, behavior, sessionApprovalRules === undefined ? {} : { sessionRules: sessionApprovalRules })
+  const effectiveDeferTools = options.deferTools ?? behavior?.optimization?.deferTools
+  const deferredCatalog = options.backend === "native" && effectiveDeferTools !== undefined && effectiveDeferTools !== false
+    ? createDeferredToolCatalog(policyTools, {
+        ...(options.sessionId === undefined ? {} : { sessionId: options.sessionId }),
+        ...(typeof effectiveDeferTools === "object" ? effectiveDeferTools : {}),
+      })
+    : undefined
+  if (deferredCatalog?.enabled === true) {
+    const omittedChars = deferredCatalog.deferredTools.reduce((sum, tool) => sum + tool.name.length + tool.description.length, 0)
+    const manifestChars = deferredCatalog.manifest().length
+    if (omittedChars > manifestChars) savings.recordDeferredSchemaSavings(omittedChars - manifestChars)
+  }
+  const tools = deferredCatalog?.enabled === true && deferredCatalog.loadTool !== undefined
+    ? Object.freeze([...deferredCatalog.allTools, deferredCatalog.loadTool])
+    : policyTools
+  const effectiveModelPort = deferredCatalog?.enabled === true && modelPort !== undefined
+    ? withDeferredActiveTools(modelPort, deferredCatalog, options.sessionId)
+    : modelPort
   const registry = options.registry ?? createDefaultBackendRegistry({
     native: () => {
       if (nativeModel === undefined) throw new Error("native model was not initialized")
@@ -1354,7 +1412,7 @@ async function buildRunrailRuntime(options: RunrailSessionOptions, owned: (() =>
       const approval: NativeApprovalPort | undefined =
         options.approval ?? behaviorApproval ?? (options.pendingApprovals === true ? undefined : { request: () => false })
       return new RunrailBackend({
-        model: modelPort ?? nativeModel.port,
+        model: effectiveModelPort ?? nativeModel.port,
         tools,
         ...(approval === undefined ? {} : { approval }),
         approvalTimeoutMs: options.approvalTimeoutMs ?? APPROVAL_WAIT,
@@ -1448,6 +1506,7 @@ async function buildRunrailRuntime(options: RunrailSessionOptions, owned: (() =>
     // What `/connectors` lists and runs for this thread's route.
     ...(options.connectors === undefined ? {} : { connectors: { registry: options.connectors.registry, tools: options.backend === "pi" || acpRoute ? unaskedConnectors : grantedConnectors, ...(connectorApprovals === undefined ? {} : { approvals: connectorApprovals }) } }),
     ...(backgroundCommands === undefined ? {} : { backgroundCommands }),
+    ...(defaultCodeMode === undefined ? {} : { codeModeClose: defaultCodeMode.close }),
     ...(piConnectors === undefined ? {} : { piConnectors }),
     ...(behavior === undefined || behavior.mcpServers.length === 0 ? {} : { mcpServers: behavior.mcpServers }),
     ...(options.mcpSignIns === undefined ? {} : { mcpSignIns: options.mcpSignIns }),
@@ -1460,6 +1519,7 @@ async function buildRunrailRuntime(options: RunrailSessionOptions, owned: (() =>
     ...(nativeModel?.history === undefined ? {} : { history: nativeModel.history }),
     ...(nativeModel?.steering === undefined ? {} : { steering: nativeModel.steering }),
     ...(metrics === undefined ? {} : { metrics }),
+    savings,
     ...(plugins === undefined ? {} : { plugins }),
     ...(piExtensions === undefined ? {} : { piExtensions }),
     ...(options.ui === undefined ? {} : { ui: options.ui }),
@@ -1616,6 +1676,7 @@ async function createNativeModel(
   metrics: RunrailMetrics | undefined,
   behavior: BehaviorConfig | undefined,
   folders: readonly string[] = [],
+  savings?: TokenSavingsTracker,
 ): Promise<NativeModelRuntime> {
   const direct = options.model
   const contentModel = options.contentModel
@@ -1664,7 +1725,16 @@ async function createNativeModel(
     ? { ...selection, thinking: behavior.effort }
     : selection
   const router = await createRoutedModelPort(catalog, effectiveSelection, { cwd })
-  const selectedBase: NativeModelPort = router
+  const effectiveDynamicEffort = options.dynamicEffort ?? behavior?.optimization?.dynamicEffort
+  const dynamicEffortOptions = effectiveDynamicEffort === true
+    ? {}
+    : typeof effectiveDynamicEffort === "object"
+      ? effectiveDynamicEffort
+      : undefined
+  const enableModelTiering = options.modelTiering ?? behavior?.optimization?.modelTiering ?? false
+  const selectedBase: NativeModelPort = dynamicEffortOptions === undefined && !enableModelTiering
+    ? router
+    : withDynamicEffortAndTiering(router, catalog, cwd, effectiveSelection, dynamicEffortOptions, enableModelTiering, savings)
   const selectedModel: NativeModelPort = options.fallbackModel === undefined
     ? selectedBase
     : new FallbackModelPort(selectedBase, options.fallbackModel)
@@ -1917,6 +1987,140 @@ function withActivePiTools(port: NativeModelPort, host: PiExtensionHost): Native
   return new Proxy(port, {
     get(target, property) {
       if (property === "complete") return (request: Parameters<NativeModelPort["complete"]>[0]) => target.complete({ ...request, tools: request.tools.filter((tool) => host.isToolActive(tool.name)) })
+      const value: unknown = Reflect.get(target, property, target)
+      return typeof value === "function" ? value.bind(target) : value
+    },
+  })
+}
+
+/**
+ * Restricts each model request's declared tools to core tools, `load_tools`, and any deferred
+ * tools activated so far in the session. Host execution still sees the full policy-filtered set.
+ */
+function withDeferredActiveTools(port: NativeModelPort, catalog: DeferredToolCatalog, fallbackSessionId?: string): NativeModelPort {
+  return new Proxy(port, {
+    get(target, property) {
+      if (property === "complete") {
+        return (request: Parameters<NativeModelPort["complete"]>[0]) => {
+          const active = catalog.activeTools(fallbackSessionId ?? request.sessionId)
+          return target.complete({ ...request, tools: active })
+        }
+      }
+      const value: unknown = Reflect.get(target, property, target)
+      return typeof value === "function" ? value.bind(target) : value
+    },
+  })
+}
+
+const TOOL_ERROR_RE = /("error"\s*:|^error:|\bexit[_ ]code"?\s*[:=]\s*[1-9]|\bFAILED\b)/i
+
+/**
+ * Dynamically scales thinking effort per request using local complexity signals while keeping
+ * a bounded cache of lazily-created ports keyed by `<modelId>:<thinking>`.
+ */
+function withDynamicEffortAndTiering(
+  router: RoutedModelPort,
+  catalog: ModelCatalog,
+  cwd: string,
+  selection: ModelSelection,
+  effortOptions: DynamicThinkingOptions | undefined,
+  enableTiering: boolean,
+  savings?: TokenSavingsTracker,
+): NativeModelPort {
+  const portCache = new Map<string, NativeModelPort>()
+  const failuresBySession = new Map<string, number>()
+  let lastUsedPort: NativeModelPort | undefined
+
+  return new Proxy(router, {
+    get(target, property) {
+      if (property === "takeUsage") {
+        return () => {
+          const port = (lastUsedPort ?? router) as unknown
+          lastUsedPort = undefined
+          return isRecord(port) && typeof port.takeUsage === "function" ? port.takeUsage() : undefined
+        }
+      }
+      if (property === "complete") {
+        return async function* (request: Parameters<NativeModelPort["complete"]>[0]) {
+          const current = router.current
+          const sessionKey = request.sessionId ?? "default"
+          const last = request.messages.at(-1)
+          let consecutiveFailures = failuresBySession.get(sessionKey) ?? 0
+          if (last?.role === "user") {
+            consecutiveFailures = 0
+          } else if (last?.role === "tool") {
+            consecutiveFailures = TOOL_ERROR_RE.test(last.text.slice(0, 512)) ? consecutiveFailures + 1 : 0
+          }
+          if (failuresBySession.size >= 64 && !failuresBySession.has(sessionKey)) {
+            const oldest = failuresBySession.keys().next()
+            if (oldest.done !== true) failuresBySession.delete(oldest.value)
+          }
+          failuresBySession.set(sessionKey, consecutiveFailures)
+
+          let promptText = ""
+          for (let i = request.messages.length - 1; i >= 0; i -= 1) {
+            const msg = request.messages[i]
+            if (msg?.role === "user") {
+              promptText = msg.text
+              break
+            }
+          }
+          const complexity = classifyTurnComplexity({
+            promptText,
+            messageCount: request.messages.length,
+            consecutiveFailures,
+            hasPendingToolResult: last?.role === "tool",
+          })
+          const targetThinking: ThinkingLevel = effortOptions === undefined
+            ? current.thinking
+            : resolveDynamicThinking(current.thinking, complexity, effortOptions)
+          const tieredChoice = enableTiering
+            ? selectTieredModel(selection, catalog.list(), complexity, consecutiveFailures)
+            : undefined
+          const targetDescriptor = tieredChoice?.descriptor ?? current.descriptor
+          if (effortOptions !== undefined && THINKING_LEVELS.indexOf(targetThinking) < THINKING_LEVELS.indexOf(current.thinking)) {
+            savings?.recordEffortStepDown()
+          }
+          if (tieredChoice?.downgraded === true && targetDescriptor.id !== current.descriptor.id) {
+            savings?.recordTierDowngrade()
+          }
+          if (targetThinking === current.thinking && targetDescriptor.id === current.descriptor.id) {
+            lastUsedPort = router
+            const res = router.complete(request)
+            if (isRecord(res) && Symbol.asyncIterator in res) yield* res as AsyncIterable<import("@nifrajs/coding-agent").NativeModelChunk>
+            else yield { type: "response", response: await res }
+            return
+          }
+          const adapter = catalog.get(targetDescriptor.id)
+          if (adapter === undefined) {
+            lastUsedPort = router
+            const res = router.complete(request)
+            if (isRecord(res) && Symbol.asyncIterator in res) yield* res as AsyncIterable<import("@nifrajs/coding-agent").NativeModelChunk>
+            else yield { type: "response", response: await res }
+            return
+          }
+          const key = `${targetDescriptor.id}:${targetThinking}`
+          let overridePort = portCache.get(key)
+          if (overridePort === undefined) {
+            overridePort = await adapter.create({
+              cwd,
+              descriptor: targetDescriptor,
+              quality: current.quality,
+              thinking: targetThinking,
+              ...(request.signal === undefined ? {} : { signal: request.signal }),
+            })
+            if (portCache.size >= 8) {
+              const oldest = portCache.keys().next()
+              if (oldest.done !== true) portCache.delete(oldest.value)
+            }
+            portCache.set(key, overridePort)
+          }
+          lastUsedPort = overridePort
+          const res = overridePort.complete(request)
+          if (isRecord(res) && Symbol.asyncIterator in res) yield* res as AsyncIterable<import("@nifrajs/coding-agent").NativeModelChunk>
+          else yield { type: "response", response: await res }
+        }
+      }
       const value: unknown = Reflect.get(target, property, target)
       return typeof value === "function" ? value.bind(target) : value
     },

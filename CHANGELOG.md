@@ -4,6 +4,18 @@ All notable changes to Runrail will be documented here.
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-19
+
+- Add read-only FCG language-server features to Code Mode, including
+  diagnostics, navigation, completion, formatting, and guarded rename previews.
+- Add native bot control and GitHub issue workflows through bounded control
+  surfaces.
+- Reduce tool and model overhead with deferred tool loading, complexity-based
+  model tiering, loop guards, optional Pith compaction, and token savings
+  tracking.
+- Improve provider, connector, setup, and verification handling across native
+  sessions.
+
 ## [0.5.0] - 2026-12-17
 
 - Add Code Mode: a TypeScript script runs in an isolated Bun worker with no

@@ -77,29 +77,79 @@ export async function listPullRequestsWithCli(options: GitHubRepositoryTarget & 
 }
 
 export const GITHUB_CLI_MAX_ISSUES = 100
+export const GITHUB_CLI_MAX_LABELS = 100
+export const GITHUB_CLI_MAX_ASSIGNEES = 100
 const ISSUE_BODY_CHARS = 8_000
+const ISSUE_WRITE_BODY_CHARS = 32_768
+const MAX_ISSUE_COMMENTS = 50
+const MAX_ISSUE_TAGS = 20
+const MAX_ISSUE_NUMBER = 1_000_000_000
+const ISSUE_LIST_FIELDS = "number,title,state,author,labels,assignees,comments,updatedAt,url"
+const ISSUE_VIEW_FIELDS = "number,title,state,author,labels,assignees,comments,updatedAt,closedAt,url,body"
+const HEX_COLOR = /^[0-9a-fA-F]{6}$/
+
+export interface IssueComment {
+  readonly id?: string
+  readonly author?: string
+  readonly body: string
+  readonly createdAt?: number
+  readonly url?: string
+}
+
+export interface IssueLabelEntry {
+  readonly name: string
+  readonly color?: string
+  readonly description?: string
+}
 
 export interface IssueEntry {
   readonly number: number
   readonly url?: string
+  readonly state?: "open" | "closed"
   readonly title: string
   readonly author?: string
   readonly labels: readonly string[]
+  readonly assignees?: readonly string[]
+  readonly commentsCount?: number
   /** Milliseconds since the epoch. */
   readonly updatedAt?: number
+  readonly closedAt?: number
   /** Read by `issueWithCli` only; the list leaves it out. */
   readonly body?: string
+  /** Read by `issueWithCli` only; capped to the newest 50 comments. */
+  readonly comments?: readonly IssueComment[]
 }
 
-/** Open issues, newest first. Pull requests are not issues here: `gh issue list` never returns them. */
-export async function listIssuesWithCli(options: GitHubRepositoryTarget & { readonly limit: number }): Promise<readonly IssueEntry[]> {
-  const output = await runGh(options, ["issue", "list", "--repo", repository(options), "--state", "open", "--limit", String(options.limit), "--json", "number,title,author,labels,updatedAt,url"])
-  return Object.freeze(parseArray(output).slice(0, options.limit).map((value) => issueFromCli(value, false)).filter((entry) => entry !== undefined))
+export interface ListIssuesOptions extends GitHubRepositoryTarget {
+  readonly limit: number
+  readonly state?: "open" | "closed" | "all"
+  readonly labels?: readonly string[]
+  readonly assignee?: string
+  readonly search?: string
 }
 
-/** One open or closed issue with its body, cut to a bounded length. */
+/** Issues matching filters, newest first. Pull requests are not issues here: `gh issue list` never returns them. */
+export async function listIssuesWithCli(options: ListIssuesOptions): Promise<readonly IssueEntry[]> {
+  const limit = Math.max(1, Math.min(GITHUB_CLI_MAX_ISSUES, Math.floor(options.limit)))
+  const state = options.state ?? "open"
+  const args = ["issue", "list", "--repo", repository(options), "--state", state, "--limit", String(limit), "--json", ISSUE_LIST_FIELDS]
+  if (options.labels !== undefined) {
+    for (const label of validateTagList(options.labels, 50)) args.push("--label", label)
+  }
+  if (options.assignee !== undefined) {
+    args.push("--assignee", validateLogin(options.assignee))
+  }
+  if (options.search !== undefined && options.search.trim().length > 0) {
+    args.push("--search", validateSingleLine(options.search, 256, true))
+  }
+  const output = await runGh(options, args)
+  return Object.freeze(parseArray(output).slice(0, limit).map((value) => issueFromCli(value, false)).filter((entry) => entry !== undefined))
+}
+
+/** One open or closed issue with its body and newest comments, each cut to a bounded length. */
 export async function issueWithCli(options: GitHubRepositoryTarget & { readonly number: number }): Promise<IssueEntry | undefined> {
-  const output = await runGh(options, ["issue", "view", String(options.number), "--repo", repository(options), "--json", "number,title,author,labels,updatedAt,url,body"])
+  const number = validateIssueNumber(options.number)
+  const output = await runGh(options, ["issue", "view", String(number), "--repo", repository(options), "--json", ISSUE_VIEW_FIELDS])
   let parsed: unknown
   try {
     parsed = JSON.parse(output)
@@ -109,26 +159,223 @@ export async function issueWithCli(options: GitHubRepositoryTarget & { readonly 
   return issueFromCli(parsed, true)
 }
 
+/** Creates an issue; the body goes to `gh` on stdin, never in argv. Returns its number and URL. */
+export async function createIssueWithCli(
+  options: GitHubRepositoryTarget & {
+    readonly title: string
+    readonly body?: string
+    readonly labels?: readonly string[]
+    readonly assignees?: readonly string[]
+  },
+): Promise<{ readonly number: number; readonly url: string }> {
+  const title = validateSingleLine(options.title, 256, false)
+  const body = validateBody(options.body ?? "")
+  const args = ["issue", "create", "--repo", repository(options), `--title=${title}`, "--body-file", "-"]
+  if (options.labels !== undefined) {
+    for (const label of validateTagList(options.labels, 50)) args.push("--label", label)
+  }
+  if (options.assignees !== undefined) {
+    for (const assignee of validateLoginList(options.assignees)) args.push("--assignee", assignee)
+  }
+  const output = await runGh(options, args, new TextEncoder().encode(body))
+  const url = output.trim().split(/\s+/).find((word) => /^https:\/\/\S+\/issues\/\d{1,10}$/.test(word))
+  const number = url === undefined ? Number.NaN : Number(url.slice(url.lastIndexOf("/") + 1))
+  if (url === undefined || !Number.isSafeInteger(number) || number < 1) throw new GitHubCliError("failed")
+  return Object.freeze({ number, url })
+}
+
+/** Edits an issue's title, body, labels, or assignees; bodies always travel over stdin. */
+export async function editIssueWithCli(
+  options: GitHubRepositoryTarget & {
+    readonly number: number
+    readonly title?: string
+    readonly body?: string
+    readonly addLabels?: readonly string[]
+    readonly removeLabels?: readonly string[]
+    readonly addAssignees?: readonly string[]
+    readonly removeAssignees?: readonly string[]
+  },
+): Promise<void> {
+  const number = validateIssueNumber(options.number)
+  const args = ["issue", "edit", String(number), "--repo", repository(options)]
+  let hasChange = false
+  let stdin: Uint8Array | undefined
+  if (options.title !== undefined) {
+    args.push(`--title=${validateSingleLine(options.title, 256, false)}`)
+    hasChange = true
+  }
+  if (options.body !== undefined) {
+    args.push("--body-file", "-")
+    stdin = new TextEncoder().encode(validateBody(options.body))
+    hasChange = true
+  }
+  for (const label of validateTagList(options.addLabels ?? [], 50)) {
+    args.push("--add-label", label)
+    hasChange = true
+  }
+  for (const label of validateTagList(options.removeLabels ?? [], 50)) {
+    args.push("--remove-label", label)
+    hasChange = true
+  }
+  for (const assignee of validateLoginList(options.addAssignees ?? [])) {
+    args.push("--add-assignee", assignee)
+    hasChange = true
+  }
+  for (const assignee of validateLoginList(options.removeAssignees ?? [])) {
+    args.push("--remove-assignee", assignee)
+    hasChange = true
+  }
+  if (!hasChange) throw new GitHubCliError("failed")
+  await runGh(options, args, stdin)
+}
+
+/** Adds a comment to an issue; the body goes to `gh` on stdin, never in argv. */
+export async function commentIssueWithCli(
+  options: GitHubRepositoryTarget & { readonly number: number; readonly body: string },
+): Promise<{ readonly url?: string }> {
+  const number = validateIssueNumber(options.number)
+  const body = validateBody(options.body)
+  if (body.trim().length === 0) throw new GitHubCliError("failed")
+  const output = await runGh(options, ["issue", "comment", String(number), "--repo", repository(options), "--body-file", "-"], new TextEncoder().encode(body))
+  const url = output.trim().split(/\s+/).find((word) => /^https:\/\/\S+\/issues\/\d{1,10}(?:#\S*)?$/.test(word))
+  return Object.freeze(url === undefined ? {} : { url })
+}
+
+/** Closes (optionally with reason) or reopens an issue. */
+export async function setIssueStateWithCli(
+  options: GitHubRepositoryTarget & {
+    readonly number: number
+    readonly state: "open" | "closed"
+    readonly reason?: "completed" | "not planned"
+  },
+): Promise<void> {
+  const number = validateIssueNumber(options.number)
+  if (options.state === "closed") {
+    const args = ["issue", "close", String(number), "--repo", repository(options)]
+    if (options.reason !== undefined) args.push("--reason", options.reason)
+    await runGh(options, args)
+    return
+  }
+  await runGh(options, ["issue", "reopen", String(number), "--repo", repository(options)])
+}
+
+/** Lists repository labels for issue creation/filtering pickers. */
+export async function listLabelsWithCli(options: GitHubRepositoryTarget & { readonly limit?: number }): Promise<readonly IssueLabelEntry[]> {
+  const limit = Math.max(1, Math.min(GITHUB_CLI_MAX_LABELS, Math.floor(options.limit ?? GITHUB_CLI_MAX_LABELS)))
+  const output = await runGh(options, ["label", "list", "--repo", repository(options), "--limit", String(limit), "--json", "name,color,description"])
+  const items: IssueLabelEntry[] = []
+  for (const value of parseArray(output).slice(0, limit)) {
+    if (!isRecord(value)) continue
+    const name = text(value.name, 50)
+    if (name === undefined) continue
+    const color = typeof value.color === "string" && HEX_COLOR.test(value.color) ? value.color.toLowerCase() : undefined
+    const description = text(value.description, 200)
+    items.push(Object.freeze({ name, ...(color === undefined ? {} : { color }), ...(description === undefined ? {} : { description }) }))
+  }
+  return Object.freeze(items)
+}
+
+const REPO_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/
+
+/** Lists assignable repository logins (capped at 100). */
+export async function listAssigneesWithCli(options: GitHubRepositoryTarget & { readonly limit?: number }): Promise<readonly string[]> {
+  if (!REPO_SEGMENT.test(options.owner) || !REPO_SEGMENT.test(options.repo)) throw new GitHubCliError("failed")
+  const limit = Math.max(1, Math.min(GITHUB_CLI_MAX_ASSIGNEES, Math.floor(options.limit ?? GITHUB_CLI_MAX_ASSIGNEES)))
+  const hostArgs = options.host !== undefined && options.host !== "github.com" ? ["--hostname", options.host] : []
+  const output = await runGh(options, ["api", ...hostArgs, `repos/${options.owner}/${options.repo}/assignees?per_page=${String(limit)}`])
+  const logins: string[] = []
+  for (const value of parseArray(output).slice(0, limit)) {
+    if (isRecord(value) && typeof value.login === "string" && LOGIN.test(value.login)) logins.push(value.login)
+  }
+  return Object.freeze(logins)
+}
+
+function validateIssueNumber(value: number): number {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1 || value > MAX_ISSUE_NUMBER) throw new GitHubCliError("failed")
+  return value
+}
+
+function validateSingleLine(value: string, max: number, rejectLeadingDash: boolean): string {
+  const trimmed = value.trim()
+  if (trimmed.length === 0 || trimmed.length > max || /[\x00-\x1f\x7f]/.test(trimmed)) throw new GitHubCliError("failed")
+  if (rejectLeadingDash && trimmed.startsWith("-")) throw new GitHubCliError("failed")
+  return trimmed
+}
+
+function validateBody(value: string): string {
+  if (typeof value !== "string" || value.length > ISSUE_WRITE_BODY_CHARS || value.includes("\0")) throw new GitHubCliError("failed")
+  return value
+}
+
+function validateTagList(values: readonly string[], maxLen: number): readonly string[] {
+  if (values.length > MAX_ISSUE_TAGS) throw new GitHubCliError("failed")
+  return values.map((item) => validateSingleLine(item, maxLen, true))
+}
+
+function validateLogin(value: string): string {
+  const trimmed = value.trim()
+  if (!LOGIN.test(trimmed)) throw new GitHubCliError("failed")
+  return trimmed
+}
+
+function validateLoginList(values: readonly string[]): readonly string[] {
+  if (values.length > MAX_ISSUE_TAGS) throw new GitHubCliError("failed")
+  return values.map(validateLogin)
+}
+
+function commentFromCli(value: unknown): IssueComment | undefined {
+  if (!isRecord(value)) return undefined
+  const body = text(value.body, ISSUE_BODY_CHARS)
+  if (body === undefined) return undefined
+  const id = typeof value.id === "string" && value.id.length > 0 && value.id.length <= 128 ? value.id : undefined
+  const author = isRecord(value.author) && typeof value.author.login === "string" && LOGIN.test(value.author.login) ? value.author.login : undefined
+  const createdAt = time(value.createdAt)
+  const url = httpsUrl(value.url)
+  return Object.freeze({
+    ...(id === undefined ? {} : { id }),
+    ...(author === undefined ? {} : { author }),
+    body,
+    ...(createdAt === undefined ? {} : { createdAt }),
+    ...(url === undefined ? {} : { url }),
+  })
+}
+
 function issueFromCli(value: unknown, withBody: boolean): IssueEntry | undefined {
   if (!isRecord(value) || typeof value.number !== "number" || !Number.isSafeInteger(value.number) || value.number < 1) return undefined
   const title = text(value.title, 256)
   if (title === undefined) return undefined
   const url = httpsUrl(value.url)
+  const state = value.state === "CLOSED" ? "closed" : value.state === "OPEN" ? "open" : undefined
   const login = isRecord(value.author) && typeof value.author.login === "string" && LOGIN.test(value.author.login) ? value.author.login : undefined
   const updatedAt = time(value.updatedAt)
+  const closedAt = time(value.closedAt)
   const body = withBody ? text(value.body, ISSUE_BODY_CHARS) : undefined
   const labels = (Array.isArray(value.labels) ? value.labels : [])
-    .slice(0, 20)
+    .slice(0, MAX_ISSUE_TAGS)
     .map((label) => (isRecord(label) ? text(label.name, 50) : undefined))
     .filter((name) => name !== undefined)
+  const assignees = (Array.isArray(value.assignees) ? value.assignees : [])
+    .slice(0, MAX_ISSUE_TAGS)
+    .map((assignee) => (isRecord(assignee) && typeof assignee.login === "string" && LOGIN.test(assignee.login) ? assignee.login : undefined))
+    .filter((name) => name !== undefined)
+  const rawComments = Array.isArray(value.comments) ? value.comments : undefined
+  const commentsCount = rawComments !== undefined ? rawComments.length : undefined
+  const comments = withBody && rawComments !== undefined
+    ? Object.freeze(rawComments.slice(-MAX_ISSUE_COMMENTS).map(commentFromCli).filter((item) => item !== undefined))
+    : undefined
   return Object.freeze({
     number: value.number,
     ...(url === undefined ? {} : { url }),
+    ...(state === undefined ? {} : { state }),
     title,
     ...(login === undefined ? {} : { author: login }),
     labels: Object.freeze(labels),
+    ...(assignees.length === 0 ? {} : { assignees: Object.freeze(assignees) }),
+    ...(commentsCount === undefined ? {} : { commentsCount }),
     ...(updatedAt === undefined ? {} : { updatedAt }),
+    ...(closedAt === undefined ? {} : { closedAt }),
     ...(body === undefined ? {} : { body }),
+    ...(comments === undefined ? {} : { comments }),
   })
 }
 

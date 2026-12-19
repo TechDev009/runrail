@@ -136,7 +136,7 @@ function isControlPath(segments: readonly string[]): boolean {
 function realTarget(path: string, hops = 0): string | undefined {
   const missing: string[] = []
   let current = path
-  for (;;) {
+  for (; ;) {
     try {
       return join(realpathSync(current), ...missing.reverse())
     } catch (error) {

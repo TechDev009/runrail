@@ -64,10 +64,13 @@ import { MAX_WEBHOOK_INPUT, WorkflowRuns } from "./workflows/run.ts"
 import { parseProposalBlock, parseWorkflow, WorkflowError, type Workflow } from "./workflows/schema.ts"
 import { WorkflowStore, type PullRequestRef } from "./workflows/store.ts"
 import { pullRequestRef, watchedPullRequests } from "./workflows/pull-requests.ts"
+import { BotRuns, botIssueRef, watchedIssues } from "./bots/runner.ts"
+import { BOT_TEMPLATES, BotError, parseBot, type BotIssueRef, type BotTrigger } from "./bots/schema.ts"
+import { BotStore } from "./bots/store.ts"
 import type { TurnCheckpoints } from "./checkpoints/turns.ts"
 import { CodeHostError, CodeHostStore, GitError, GitWorkspace, ThreadWorktrees, knownHostService, outsideWorkTree, parseBranchName, parseCodeHost, parseGitService, parseRemoteName, parseWorktreeId, type GitRemote } from "./git/index.ts"
 import { failedChecksWithCli, listTeamsWithCli, mergePullRequestWithCli, postReviewWithCli, pullRequestDiffWithCli, REVIEW_QUERY_MAX_CHARS, REVIEW_SEARCH_MAX, searchPullRequestsWithCli, viewPullRequestWithCli, type ReviewComment, type ReviewTeam } from "./git/github-reviews.ts"
-import { GITHUB_CLI_MAX_ISSUES, GITHUB_CLI_MAX_PULL_REQUESTS, GitHubCliError, createPullRequestWithCli, issueWithCli, listIssuesWithCli, runGitHubCli, gitHubCliLogin, listPullRequestsWithCli, pullRequestFromRest, pullRequestsForBranchWithCli } from "./git/github-cli.ts"
+import { GITHUB_CLI_MAX_ASSIGNEES, GITHUB_CLI_MAX_ISSUES, GITHUB_CLI_MAX_LABELS, GITHUB_CLI_MAX_PULL_REQUESTS, GitHubCliError, commentIssueWithCli, createIssueWithCli, createPullRequestWithCli, editIssueWithCli, issueWithCli, listAssigneesWithCli, listIssuesWithCli, listLabelsWithCli, runGitHubCli, gitHubCliLogin, listPullRequestsWithCli, pullRequestFromRest, pullRequestsForBranchWithCli, setIssueStateWithCli } from "./git/github-cli.ts"
 import { AccountError, ConnectionSettingsError, hasToolConnectionKey, toolConnectionAccount, toolConnectionHome, type ConnectionEntry, connectionDestination, connectionPresetId, detectShellConnections, findImportableConnections, redactAccount, parseAccountRecord, resolveConnection, type AccountAuthMode, type AccountRecord, type ResolvedConnection, type ToolConnection } from "./accounts/index.ts"
 import { MAX_CREDENTIAL_SECRET_BYTES, type CredentialVault } from "./auth/vault.ts"
 import { CredentialStoreError } from "./auth/broker.ts"
@@ -168,6 +171,8 @@ export interface RunrailControlRpcServerOptions extends RunrailSessionOptions {
   readonly memoryDir?: string
   /** Every project's workflows. Defaults to `~/.runrail/workflows.json`. */
   readonly workflowsPath?: string
+  /** Local-first bots directory. Defaults to `~/.runrail/bots`. */
+  readonly botsDir?: string
   /** Directory for per-thread git worktrees. Defaults to `~/.runrail/worktrees`; must be outside the repository. */
   readonly worktreeRoot?: string
   /**
@@ -239,8 +244,12 @@ interface ControlServices {
   readonly memory: { readonly open: () => MemoryService; service?: MemoryService }
   readonly workflows: WorkflowStore
   readonly workflowRuns: WorkflowRuns
-  /** Open pull requests in a project's repository, for the PR triggers `workflow.due` checks. */
+  readonly bots: BotStore
+  readonly botRuns: BotRuns
+  /** Open pull requests in a project's repository, for the PR triggers `workflow.due` and `bot.due` check. */
   readonly pullRequestsFor: (root: string, trigger: "pr-review-requested" | "pr-opened") => Promise<readonly PullRequestRef[]>
+  /** Open issues in a project's repository, for the issue trigger `bot.due` checks. */
+  readonly issuesFor: (root: string, labels?: readonly string[]) => Promise<readonly BotIssueRef[]>
   readonly live: LiveFrameHub
   readonly conversation: ConversationBuilder
   readonly external: { readonly roots: ExternalSessionRoots; importing: boolean }
@@ -452,11 +461,13 @@ async function serveControl(
   })
   const setups = new SetupStore({ user: resolve(options.setupsPath ?? join(homedir(), ".runrail", "setups.json")), project: join(workspaceRoot, ".runrail", "setups.json") })
   const workflows = new WorkflowStore(resolve(options.workflowsPath ?? join(homedir(), ".runrail", "workflows.json")))
+  const bots = new BotStore(resolve(options.botsDir ?? join(homedir(), ".runrail", "bots")))
   const git = new GitWorkspace({ root: workspaceRoot, hints: () => codeHosts.hints() })
   const folders = relatedFolders(options.folders ?? [], controller.session.policy.folders, () => codeHosts.hints())
   const gh = githubCliOption(options.githubCli).githubCli
-  // The commit each workflow worktree started at: a run that changed nothing opens no pull request.
+  // The commit each workflow/bot worktree started at: a run that changed nothing cleans up its worktree.
   const workflowStarts = new Map<string, string>()
+  const botStarts = new Map<string, string>()
   const services: ControlServices = {
     git,
     folders,
@@ -524,6 +535,39 @@ async function serveControl(
             },
           }),
     }),
+    bots,
+    botRuns: new BotRuns({
+      store: bots,
+      setupRuns,
+      memory: {
+        recall: (query, scopes, limit) => services.memory.open().recall(query, scopes, limit),
+      },
+      createWorktree: async ({ id, pr }) => {
+        const revision = pr === undefined ? undefined : (await git.fetch({ pullRequest: pr })).revision
+        const created = await worktrees.create({ id, branch: `runrail/${id}`, ...(revision === undefined ? {} : { revision }) })
+        try {
+          await linkDependencies(workspaceRoot, created.cwd)
+        } catch (error) {
+          await worktrees.remove(created.id, true, true).catch(() => undefined)
+          throw error
+        }
+        if (created.head !== undefined) botStarts.set(created.id, created.head)
+        return { id: created.id, path: created.path, cwd: created.cwd, ...(created.branch === undefined ? {} : { branch: created.branch }) }
+      },
+      releaseWorktree: async (worktree) => {
+        const start = botStarts.get(worktree.id)
+        botStarts.delete(worktree.id)
+        const tree = new GitWorkspace({ root: worktree.cwd, hints: () => codeHosts.hints() })
+        const [last] = await tree.log({ limit: 1, skip: 0 })
+        const status = await tree.status(1)
+        if (status.entries.length > 0 || last?.commit !== start) return
+        await worktrees.remove(worktree.id, true, true)
+      },
+    }),
+    issuesFor: async (root, labels) => {
+      if (gh === undefined) throw new BotError("BOT_INVALID", "the GitHub CLI is not available")
+      return await watchedIssues(gh, root, labels)
+    },
     pullRequestsFor: async (root, trigger) => {
       if (gh === undefined) throw new WorkflowError("WORKFLOW_INVALID", "the GitHub CLI is not available")
       return await watchedPullRequests(gh, root, trigger)
@@ -599,6 +643,7 @@ async function serveControl(
       "git.fetch": gitStatus,
       "git.pr.list": gitStatus,
       "git.issue.list": services.githubCli === undefined ? "unavailable" : gitStatus,
+      "git.issue.write": services.githubCli === undefined ? "unavailable" : gitStatus,
       // The inbox needs gh; whether the host is connected is answered per call.
       "git.pr.reviews": services.githubCli === undefined ? "unavailable" : "available",
       "git.pr.review.post": services.githubCli === undefined ? "unavailable" : "available",
@@ -615,6 +660,7 @@ async function serveControl(
       evals: gitStatus,
       memory: "available",
       workflows: "available",
+      bots: "available",
       "live.frames": "available",
       "session.conversation": "available",
       "conversation.peek": options.threadsDir === undefined ? "configurable" : "available",
@@ -728,6 +774,7 @@ async function serveControl(
           () => nativeRuntime.signIn?.close(),
           () => services.logins.dispose(),
           () => services.workflowRuns.close(),
+          () => services.botRuns.close(),
           () => services.evalRuns.close(),
           () => services.memory.service?.close(),
           () => services.setupRuns.close(),
@@ -1051,7 +1098,13 @@ async function dispatch(
       return listPullRequests(services, connectorRegistry, controller.session.policy.root, params)
     case "git.issue.list":
     case "git.issue.view":
+    case "git.issue.meta":
       return readIssues(services, controller.session.policy.root, method, params)
+    case "git.issue.create":
+    case "git.issue.edit":
+    case "git.issue.comment":
+    case "git.issue.setState":
+      return writeIssues(services, controller.session.policy.root, method, params)
     case "git.pr.search":
     case "git.pr.teams":
     case "git.pr.view":
@@ -1102,6 +1155,20 @@ async function dispatch(
     case "workflow.run.answer":
     case "workflow.run.stop":
       return workflowRpc(services, controller.session.policy.root, method, params)
+    case "bot.list":
+    case "bot.get":
+    case "bot.templates":
+    case "bot.save":
+    case "bot.soul.get":
+    case "bot.soul.set":
+    case "bot.enable":
+    case "bot.delete":
+    case "bot.due":
+    case "bot.run.start":
+    case "bot.run.status":
+    case "bot.run.list":
+    case "bot.run.stop":
+      return botRpc(services, controller.session.policy.root, method, params)
     case "memory.status":
     case "memory.recall":
     case "memory.add":
@@ -3957,24 +4024,72 @@ async function worktreeScripts(services: ControlServices, root: string, method: 
   }
 }
 
-/** Open issues, or one issue with its body, to start a worktree from. GitHub through the person's own `gh` only. */
-async function readIssues(services: ControlServices, cwd: string, method: "git.issue.list" | "git.issue.view", params: Record<string, unknown>): Promise<unknown> {
+async function resolveIssueCli(services: ControlServices, cwd: string, params: Record<string, unknown>) {
   const target = await githubRepository(services.git, params)
   refuseOtherService(target)
   const host = target.host ?? "github.com"
   if ((await services.codeHosts.connection(host)) === undefined) throw new ControlRpcError("CONTROL_PR_NOT_CONNECTED", 501, `GitHub is not connected for ${host}`)
-  if (services.githubCli === undefined) throw new ControlRpcError("CONTROL_PR_UNAVAILABLE", 501, "install the GitHub CLI (gh) to read issues")
-  const base = { owner: target.owner, repo: target.repo, remote: target.remote }
-  const cli = cliTarget(services.githubCli, cwd, target)
+  if (services.githubCli === undefined) throw new ControlRpcError("CONTROL_PR_UNAVAILABLE", 501, "install the GitHub CLI (gh) to use GitHub issues")
+  return { base: { owner: target.owner, repo: target.repo, remote: target.remote }, cli: cliTarget(services.githubCli, cwd, target) }
+}
+
+/** Issues list, one issue with body/comments, or repo labels/assignees. GitHub through the person's own `gh` only. */
+async function readIssues(services: ControlServices, cwd: string, method: "git.issue.list" | "git.issue.view" | "git.issue.meta", params: Record<string, unknown>): Promise<unknown> {
+  const { base, cli } = await resolveIssueCli(services, cwd, params)
+  if (method === "git.issue.meta") {
+    const [labels, assignees] = await Promise.all([
+      fromCli("list labels", () => listLabelsWithCli({ ...cli, limit: GITHUB_CLI_MAX_LABELS })),
+      fromCli("list assignees", () => listAssigneesWithCli({ ...cli, limit: GITHUB_CLI_MAX_ASSIGNEES })),
+    ])
+    return { ...base, source: "gh", labels, assignees }
+  }
   if (method === "git.issue.list") {
     const limit = parseOptionalBound(params.limit, 1, GITHUB_CLI_MAX_ISSUES, "limit") ?? 30
-    return { ...base, source: "gh", issues: await fromCli("list issues", () => listIssuesWithCli({ ...cli, limit })) }
+    const state = parseScalarEnum(params.state, ["open", "closed", "all"] as const, "state")
+    const labels = params.labels === undefined ? undefined : parseStringList(params.labels, "labels").slice(0, 20)
+    const assignee = params.assignee === undefined ? undefined : requireBoundedString(params.assignee, "assignee", 64)
+    const search = params.search === undefined ? undefined : requireBoundedString(params.search, "search", 256)
+    return { ...base, source: "gh", issues: await fromCli("list issues", () => listIssuesWithCli({ ...cli, limit, ...(state === undefined ? {} : { state }), ...(labels === undefined ? {} : { labels }), ...(assignee === undefined ? {} : { assignee }), ...(search === undefined ? {} : { search }) })) }
   }
   const number = parseOptionalBound(params.number, 1, 1_000_000_000, "number")
   if (number === undefined) throw new ControlRpcError("CONTROL_INVALID_INPUT", 400, "number is required")
   const issue = await fromCli("read the issue", () => issueWithCli({ ...cli, number }))
   if (issue === undefined) throw new ControlRpcError("CONTROL_PR_FAILED", 502, "the GitHub CLI could not read the issue")
   return { ...base, source: "gh", issue }
+}
+
+/** Issue write actions (create, edit, comment, close/reopen). Every write requires `confirm: true`. */
+async function writeIssues(services: ControlServices, cwd: string, method: "git.issue.create" | "git.issue.edit" | "git.issue.comment" | "git.issue.setState", params: Record<string, unknown>): Promise<unknown> {
+  if (params.confirm !== true) throw new ControlRpcError("CONTROL_CONFIRMATION_REQUIRED", 428, "confirm must be true to write to GitHub")
+  const { base, cli } = await resolveIssueCli(services, cwd, params)
+  if (method === "git.issue.create") {
+    const title = requireBoundedString(params.title, "title", 256)
+    const body = params.body === undefined ? undefined : typeof params.body === "string" && params.body.length <= 32_768 && !params.body.includes("\0") ? params.body : invalid("body must be text up to 32768 characters")
+    const labels = params.labels === undefined ? undefined : parseStringList(params.labels, "labels").slice(0, 20)
+    const assignees = params.assignees === undefined ? undefined : parseStringList(params.assignees, "assignees").slice(0, 20)
+    const created = await fromCli("create the issue", () => createIssueWithCli({ ...cli, title, ...(body === undefined ? {} : { body }), ...(labels === undefined ? {} : { labels }), ...(assignees === undefined ? {} : { assignees }) }))
+    return { ...base, source: "gh", ...created }
+  }
+  const number = parseOptionalBound(params.number, 1, 1_000_000_000, "number")
+  if (number === undefined) throw new ControlRpcError("CONTROL_INVALID_INPUT", 400, "number is required")
+  if (method === "git.issue.comment") {
+    const body = typeof params.body === "string" && params.body.trim().length > 0 && params.body.length <= 32_768 && !params.body.includes("\0") ? params.body : invalid("body must be text up to 32768 characters")
+    return { ...base, source: "gh", ...(await fromCli("comment on the issue", () => commentIssueWithCli({ ...cli, number, body }))) }
+  }
+  if (method === "git.issue.setState") {
+    const state = parseScalarEnum(params.state, ["open", "closed"] as const, "state") ?? invalid("state must be open or closed")
+    const reason = parseScalarEnum(params.reason, ["completed", "not planned"] as const, "reason")
+    await fromCli(state === "closed" ? "close the issue" : "reopen the issue", () => setIssueStateWithCli({ ...cli, number, state, ...(reason === undefined ? {} : { reason }) }))
+    return { ...base, source: "gh", number, state }
+  }
+  const title = params.title === undefined ? undefined : requireBoundedString(params.title, "title", 256)
+  const body = params.body === undefined ? undefined : typeof params.body === "string" && params.body.length <= 32_768 && !params.body.includes("\0") ? params.body : invalid("body must be text up to 32768 characters")
+  const addLabels = params.addLabels === undefined ? undefined : parseStringList(params.addLabels, "addLabels").slice(0, 20)
+  const removeLabels = params.removeLabels === undefined ? undefined : parseStringList(params.removeLabels, "removeLabels").slice(0, 20)
+  const addAssignees = params.addAssignees === undefined ? undefined : parseStringList(params.addAssignees, "addAssignees").slice(0, 20)
+  const removeAssignees = params.removeAssignees === undefined ? undefined : parseStringList(params.removeAssignees, "removeAssignees").slice(0, 20)
+  await fromCli("edit the issue", () => editIssueWithCli({ ...cli, number, ...(title === undefined ? {} : { title }), ...(body === undefined ? {} : { body }), ...(addLabels === undefined ? {} : { addLabels }), ...(removeLabels === undefined ? {} : { removeLabels }), ...(addAssignees === undefined ? {} : { addAssignees }), ...(removeAssignees === undefined ? {} : { removeAssignees }) }))
+  return { ...base, source: "gh", number }
 }
 
 /** Lists open pull requests to start a worktree from. */
@@ -4161,6 +4276,138 @@ async function workflowRpc(services: ControlServices, root: string, method: stri
     if (error instanceof SetupError) throw new ControlRpcError(`CONTROL_${error.code}`, error.code === "SETUP_NOT_FOUND" ? 404 : error.code === "SETUP_UNTRUSTED" ? 409 : 400, error.message)
     if (!(error instanceof WorkflowError)) throw error
     const status = error.code === "WORKFLOW_INVALID" ? 400 : error.code === "WORKFLOW_NOT_FOUND" || error.code === "WORKFLOW_RUN_NOT_FOUND" ? 404 : error.code === "WORKFLOW_STORE_FAILED" ? 500 : 409
+    throw new ControlRpcError(`CONTROL_${error.code}`, status, error.message)
+  }
+}
+
+/** Local-first bots: per-bot manifests, SOUL.md, isolated bot:<id> memory, and bounded runs. */
+async function botRpc(services: ControlServices, root: string, method: string, params: Record<string, unknown>): Promise<unknown> {
+  const project = await resolveProjectKey(root)
+  const id = (): string => (typeof params.id === "string" && params.id.length <= 64 ? params.id : invalid("id is required"))
+  const runId = (): string => (typeof params.runId === "string" && params.runId.length <= 80 ? params.runId : invalid("runId is required"))
+  const visible = async (botId: string) => {
+    const bot = await services.bots.get(botId)
+    if (bot.project !== undefined && bot.project !== project) throw new BotError("BOT_NOT_FOUND", "no bot has that id")
+    return bot
+  }
+  try {
+    switch (method) {
+      case "bot.templates":
+        return { templates: BOT_TEMPLATES }
+      case "bot.list": {
+        const live = new Set(services.botRuns.list().map((run) => run.runId))
+        const now = Date.now()
+        const all = await services.bots.list()
+        const listed = params.all === true ? all : all.filter((item) => item.project === undefined || item.project === project)
+        return {
+          bots: listed.map((item) => ({
+            ...item,
+            runs: item.runs.map((run) => ((run.state === "running" || run.state === "waiting") && !live.has(run.runId) && run.startedAt + item.budget.maxMinutes * 60_000 < now ? { ...run, state: "failed", error: "BOT_INTERRUPTED" } : run)),
+          })),
+        }
+      }
+      case "bot.get": {
+        const bot = await visible(id())
+        const soul = await services.bots.readSoul(bot.id)
+        return { bot, soul }
+      }
+      case "bot.save": {
+        if (typeof params.bot !== "object" || params.bot === null || Array.isArray(params.bot)) invalid("bot must be an object")
+        const raw = { ...(params.bot as Record<string, unknown>) }
+        // Never let callers inject an arbitrary filesystem root outside this server's workspace.
+        delete raw.project
+        delete raw.root
+        const scoped = params.global === true ? raw : { ...raw, project, root }
+        const parsed = parseBot(scoped)
+        // Prevent overwriting a bot owned by another project.
+        const existing = await services.bots.get(parsed.id).catch(() => undefined)
+        if (existing !== undefined && existing.project !== undefined && existing.project !== project) {
+          throw new BotError("BOT_EXISTS", "a bot with that id belongs to another project")
+        }
+        const bot = await services.bots.save(parsed, ...(params.soul === undefined ? [] : [{ soul: params.soul }]))
+        const soul = await services.bots.readSoul(bot.id)
+        return { bot, soul }
+      }
+      case "bot.soul.get": {
+        const bot = await visible(id())
+        return { id: bot.id, soul: await services.bots.readSoul(bot.id) }
+      }
+      case "bot.soul.set": {
+        const bot = await visible(id())
+        const updated = await services.bots.writeSoul(bot.id, params.soul)
+        return { bot: updated, soul: await services.bots.readSoul(bot.id) }
+      }
+      case "bot.enable": {
+        const bot = await visible(id())
+        return { bot: await services.bots.setState(bot.id, params.on === true ? "on" : "off") }
+      }
+      case "bot.delete": {
+        const bot = await visible(id())
+        for (const run of services.botRuns.list()) {
+          if (run.botId === bot.id && (run.state === "running" || run.state === "waiting")) {
+            await services.botRuns.stop(run.runId).catch(() => undefined)
+          }
+        }
+        return await services.bots.delete(bot.id)
+      }
+      case "bot.due": {
+        const due = await services.bots.due(
+          Date.now(),
+          { listIssues: services.issuesFor, listPullRequests: services.pullRequestsFor },
+          params.all === true ? undefined : project,
+        )
+        return { due }
+      }
+      case "bot.run.start": {
+        const bot = await visible(id())
+        const trigger: BotTrigger["kind"] =
+          params.trigger === undefined
+            ? "manual"
+            : params.trigger === "manual" ||
+                params.trigger === "schedule" ||
+                params.trigger === "github-issue-opened" ||
+                params.trigger === "pr-opened" ||
+                params.trigger === "pr-review-requested" ||
+                params.trigger === "webhook"
+              ? params.trigger
+              : invalid("trigger must be manual, schedule, github-issue-opened, pr-opened, pr-review-requested or webhook")
+        const [issue] = params.issue === undefined ? [] : botIssueRef(params.issue)
+        if (params.issue !== undefined && issue === undefined) invalid("issue must name an issue number")
+        const [pr] = params.pr === undefined ? [] : pullRequestRef(params.pr)
+        if (params.pr !== undefined && pr === undefined) invalid("pr must name a pull request number")
+        const input =
+          params.input === undefined
+            ? undefined
+            : typeof params.input === "string" && params.input.length <= 16_384 && !params.input.includes("\0")
+              ? params.input
+              : invalid("input must be text up to 16384 characters")
+        return await services.botRuns.start(bot.id, {
+          kind: trigger,
+          ...(issue === undefined ? {} : { issue }),
+          ...(pr === undefined ? {} : { pr }),
+          ...(input === undefined ? {} : { input }),
+        })
+      }
+      case "bot.run.status":
+        return services.botRuns.status(runId())
+      case "bot.run.list":
+        return { runs: services.botRuns.list() }
+      default:
+        return await services.botRuns.stop(runId())
+    }
+  } catch (error) {
+    if (error instanceof SetupError) throw new ControlRpcError(`CONTROL_${error.code}`, error.code === "SETUP_NOT_FOUND" ? 404 : error.code === "SETUP_UNTRUSTED" ? 409 : 400, error.message)
+    if (!(error instanceof BotError)) throw error
+    const status =
+      error.code === "BOT_INVALID"
+        ? 400
+        : error.code === "BOT_NOT_FOUND" || error.code === "BOT_RUN_NOT_FOUND"
+          ? 404
+          : error.code === "BOT_RATE_LIMITED"
+            ? 429
+            : error.code === "BOT_STORE_FAILED"
+              ? 500
+              : 409
     throw new ControlRpcError(`CONTROL_${error.code}`, status, error.message)
   }
 }

@@ -173,7 +173,7 @@ export function untar(archive: Uint8Array): readonly TarFile[] {
   const files: TarFile[] = []
   let unpacked = 0
   let longName: string | undefined
-  for (let offset = 0; offset + 512 <= archive.length; ) {
+  for (let offset = 0; offset + 512 <= archive.length;) {
     const header = archive.subarray(offset, offset + 512)
     if (header.every((byte) => byte === 0)) break
     const size = octal(header.subarray(124, 136))

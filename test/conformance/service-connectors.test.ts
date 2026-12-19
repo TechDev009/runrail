@@ -139,4 +139,56 @@ describe("repository service connector adapters", () => {
       await server.stop()
     }
   })
+
+  test("supports GitHub issue read and approval-gated write actions with strict validation", async () => {
+    const requests: Array<{ readonly path: string; readonly method: string; readonly body: string }> = []
+    const server = Bun.serve({
+      port: 0,
+      fetch: async (request) => {
+        const url = new URL(request.url)
+        requests.push({ path: `${url.pathname}${url.search}`, method: request.method, body: await request.text() })
+        return Response.json({ ok: true, number: 42 })
+      },
+    })
+    try {
+      const github = createGitHubConnector({ endpoint: server.url.toString(), credential: credential(), allowRemote: false })
+      const registry = createConnectorRegistry([github])
+      const readCtx = { cwd: "/tmp", signal: new AbortController().signal, allowedCapabilities: ["connector.read"] as const }
+      const writeApproved = { cwd: "/tmp", signal: new AbortController().signal, allowedCapabilities: ["connector.write"] as const, approve: () => true }
+      const writeDenied = { cwd: "/tmp", signal: new AbortController().signal, allowedCapabilities: ["connector.write"] as const }
+
+      await expect(registry.invoke("github", "getIssue", { owner: "example-org", repo: "runrail", number: 42 }, readCtx)).resolves.toMatchObject({ ok: true })
+      await expect(registry.invoke("github", "listIssueComments", { owner: "example-org", repo: "runrail", number: 42, limit: 10 }, readCtx)).resolves.toMatchObject({ ok: true })
+      await expect(registry.invoke("github", "createIssue", { owner: "example-org", repo: "runrail", title: "Bug", labels: ["bug"], assignees: ["octocat"] }, writeApproved)).resolves.toMatchObject({ ok: true })
+      await expect(registry.invoke("github", "editIssue", { owner: "example-org", repo: "runrail", number: 42, title: "Updated", labels: ["triage"], assignees: ["octocat"] }, writeApproved)).resolves.toMatchObject({ ok: true })
+      await expect(registry.invoke("github", "commentIssue", { owner: "example-org", repo: "runrail", number: 42, body: "Looks good" }, writeApproved)).resolves.toMatchObject({ ok: true })
+      await expect(registry.invoke("github", "setIssueState", { owner: "example-org", repo: "runrail", number: 42, state: "closed", stateReason: "completed" }, writeApproved)).resolves.toMatchObject({ ok: true })
+
+      expect(requests.map((r) => `${r.method} ${r.path}`)).toEqual([
+        "GET /repos/example-org/runrail/issues/42",
+        "GET /repos/example-org/runrail/issues/42/comments?per_page=10",
+        "POST /repos/example-org/runrail/issues",
+        "PATCH /repos/example-org/runrail/issues/42",
+        "POST /repos/example-org/runrail/issues/42/comments",
+        "PATCH /repos/example-org/runrail/issues/42",
+      ])
+      expect(requests[2]?.body).toContain('"assignees":["octocat"]')
+      expect(requests[3]?.body).toContain('"title":"Updated"')
+      expect(requests[4]?.body).toContain('"body":"Looks good"')
+      expect(requests[5]?.body).toContain('"state_reason":"completed"')
+
+      // Approval gating on every write action
+      await expect(registry.invoke("github", "editIssue", { owner: "example-org", repo: "runrail", number: 42, title: "Blocked" }, writeDenied)).rejects.toMatchObject({ code: "CONNECTOR_APPROVAL_DENIED" })
+      await expect(registry.invoke("github", "commentIssue", { owner: "example-org", repo: "runrail", number: 42, body: "Blocked" }, writeDenied)).rejects.toMatchObject({ code: "CONNECTOR_APPROVAL_DENIED" })
+      await expect(registry.invoke("github", "setIssueState", { owner: "example-org", repo: "runrail", number: 42, state: "closed" }, writeDenied)).rejects.toMatchObject({ code: "CONNECTOR_APPROVAL_DENIED" })
+
+      // Validation errors
+      await expect(registry.invoke("github", "getIssue", { owner: "example-org", repo: "runrail", number: 0 }, readCtx)).rejects.toMatchObject({ code: "CONNECTOR_INVALID" })
+      await expect(registry.invoke("github", "editIssue", { owner: "example-org", repo: "runrail", number: 42 }, writeApproved)).rejects.toMatchObject({ code: "CONNECTOR_INVALID" })
+      await expect(registry.invoke("github", "createIssue", { owner: "example-org", repo: "runrail", title: "Bad", assignees: ["-bad"] }, writeApproved)).rejects.toMatchObject({ code: "CONNECTOR_INVALID" })
+      await expect(registry.invoke("github", "setIssueState", { owner: "example-org", repo: "runrail", number: 42, state: "invalid" }, writeApproved)).rejects.toMatchObject({ code: "CONNECTOR_INVALID" })
+    } finally {
+      await server.stop()
+    }
+  })
 })

@@ -8,7 +8,7 @@ import { resolveProviderTarget, type ProviderTarget } from "./presets.ts"
 import type { ProviderContentModelPort, ProviderModelAdapter, ProviderModelOptions, ProviderModelPort, ProviderModelUsage, ProviderNotice, ProviderProtocol, ProviderQuirks } from "./types.ts"
 import type { RunrailContentModelRequest, RunrailContentPart } from "../model/content.ts"
 import { modelToolDescriptions, toolInputSchema } from "../tools/schemas.ts"
-import { ConversationWindow, SHORTENED_TOOL_RESULT, ToolCallMemory, conversationChars, restoredToolCall, shortenText, shortenToolInput, toolResultText, type ConversationEntry } from "./tool-history.ts"
+import { ConversationWindow, ToolCallMemory, canonicalizeJson, canonicalizeTools, conversationChars, maskToolResult, promptCacheKey, restoredToolCall, shortenText, shortenToolInput, toolResultText, type ConversationEntry } from "./tool-history.ts"
 
 export interface OpenAIModelAdapterOptions extends ProviderModelOptions {
   readonly providerLabel?: string
@@ -118,6 +118,8 @@ interface OpenAILearned {
   parallelRejected: boolean
   /** A Responses endpoint that refuses the request for sealed reasoning items. */
   includeRejected: boolean
+  /** An endpoint that refuses `prompt_cache_key`. */
+  cacheKeyRejected: boolean
 }
 
 interface OpenAIPortState {
@@ -135,7 +137,7 @@ function notify(sink: ((notice: ProviderNotice) => void) | undefined, notice: Pr
 }
 
 function newLearned(): OpenAILearned {
-  return { thinkingRejected: new Set(), parallelRejected: false, includeRejected: false }
+  return { thinkingRejected: new Set(), parallelRejected: false, includeRejected: false, cacheKeyRejected: false }
 }
 
 /** Which optional fields one attempt carries. */
@@ -144,6 +146,8 @@ interface OpenAIAttempt {
   readonly parallel: boolean
   /** Ask a Responses endpoint for sealed reasoning items, and send back the ones it gave. */
   readonly include: boolean
+  /** Send `prompt_cache_key` for session-stable prompt-cache routing. */
+  readonly cacheKey: boolean
 }
 
 async function* completeOpenAI(
@@ -173,15 +177,21 @@ async function* completeOpenAI(
   const thinking = wanted && !state.learned.thinkingRejected.has(thinkingKey)
   const parallel = !state.learned.parallelRejected && request.tools.length > 0
   const include = thinking && options.protocol === "openai-responses" && options.thinking !== "off" && !state.learned.includeRejected
-  const attempts: OpenAIAttempt[] = [{ thinking, parallel, include }]
-  if (include) attempts.push({ thinking, parallel, include: false })
-  if (thinking) attempts.push({ thinking: false, parallel, include: false })
-  if (parallel) attempts.push({ thinking, parallel: false, include: false })
-  if (thinking && parallel) attempts.push({ thinking: false, parallel: false, include: false })
+  const cacheKey = options.provider === "openai" && state.quirks.promptCaching !== false && !state.learned.cacheKeyRejected && promptCacheKey(request.sessionId) !== undefined
+  const baseAttempts: Omit<OpenAIAttempt, "cacheKey">[] = [{ thinking, parallel, include }]
+  if (include) baseAttempts.push({ thinking, parallel, include: false })
+  if (thinking) baseAttempts.push({ thinking: false, parallel, include: false })
+  if (parallel) baseAttempts.push({ thinking, parallel: false, include: false })
+  if (thinking && parallel) baseAttempts.push({ thinking: false, parallel: false, include: false })
+  const attempts: OpenAIAttempt[] = [
+    ...baseAttempts.map((entry) => ({ ...entry, cacheKey })),
+    ...(cacheKey ? baseAttempts.map((entry) => ({ ...entry, cacheKey: false })) : []),
+  ]
   let response: Awaited<ReturnType<typeof send>> | undefined
   let sent: OpenAIAttempt = attempts[0]!
   // The next attempt tried is the first that leaves out a field the refusal names.
   const dropped = (from: OpenAIAttempt, to: OpenAIAttempt): string[] => [
+    ...(to.cacheKey !== from.cacheKey ? ["prompt_cache_key"] : []),
     ...(to.include !== from.include ? ["include", "encrypted"] : []),
     ...(to.thinking !== from.thinking ? ["reasoning", "thinking", ...Object.keys(fields).map((key) => key.toLowerCase())] : []),
     ...(to.parallel !== from.parallel ? ["parallel_tool_calls", "parallel"] : []),
@@ -191,6 +201,7 @@ async function* completeOpenAI(
     try {
       response = await send(attempt)
       sent = attempt
+      if (cacheKey && !attempt.cacheKey) state.learned.cacheKeyRejected = true
       if (include && !attempt.include) state.learned.includeRejected = true
       if (thinking && !attempt.thinking) state.learned.thinkingRejected.add(thinkingKey)
       if (parallel && !attempt.parallel) state.learned.parallelRejected = true
@@ -354,7 +365,7 @@ function planConversation(request: RunrailContentModelRequest, state: OpenAIPort
     const call = calls[index]
     if (!short) return { message, short, ...(call === undefined ? {} : { call }) }
     if (message.role !== "tool") return { message: { ...message, text: shortenText(message.text) }, short }
-    return { message: { ...message, text: SHORTENED_TOOL_RESULT }, short, ...(call === undefined ? {} : { call: { ...call, arguments: shortenArguments(call.arguments), text: shortenText(call.text), reasoning: "", reasoningItems: [] } }) }
+    return { message: { ...message, text: maskToolResult(message.text) }, short, ...(call === undefined ? {} : { call: { ...call, arguments: shortenArguments(call.arguments), text: shortenText(call.text), reasoning: "", reasoningItems: [] } }) }
   })
 }
 
@@ -379,11 +390,16 @@ function buildChatBody(options: OpenAIModelPortOptions, request: RunrailContentM
     else messages.push({ role: "assistant", content: call.text.length > 0 ? call.text : null, ...(replay ? { reasoning_content: call.reasoning } : {}), tool_calls: [{ id: call.id, type: "function", function: { name, arguments: call.arguments } }] }, { role: "tool", tool_call_id: call.id, content: message.text })
   }
   const descriptions = modelToolDescriptions(request.tools.map((tool) => tool.description))
-  const tools = request.tools.map((tool, index) => ({ type: "function", function: { name: tool.name, description: descriptions[index], parameters: toolInputSchema(tool.name) } }))
+  const tools = canonicalizeTools(request.tools, descriptions).map(({ tool, description }) => ({
+    type: "function",
+    function: { name: tool.name, description, parameters: canonicalizeJson(toolInputSchema(tool.name)) },
+  }))
+  const cacheKey = attempt.cacheKey ? promptCacheKey(request.sessionId) : undefined
   return {
     model: options.model,
     messages,
     stream: true,
+    ...(cacheKey === undefined ? {} : { prompt_cache_key: cacheKey }),
     ...(quirks.streamOptions === false ? {} : { stream_options: { include_usage: true } }),
     ...(tools.length === 0 ? {} : { tools, ...(attempt.parallel ? { parallel_tool_calls: false } : {}) }),
     ...(options.maxOutputTokens === undefined ? {} : { [quirks.maxTokensField ?? "max_tokens"]: options.maxOutputTokens }),
@@ -425,10 +441,16 @@ function buildResponsesBody(options: OpenAIModelPortOptions, request: RunrailCon
   }
   const system = typeof request.system === "string" && request.system.length > 0 ? request.system : undefined
   const descriptions = modelToolDescriptions(request.tools.map((tool) => tool.description))
-  const tools = request.tools.map((tool, index) => ({ type: "function", name: tool.name, description: descriptions[index], parameters: toolInputSchema(tool.name) }))
+  const tools = canonicalizeTools(request.tools, descriptions).map(({ tool, description }) => ({
+    type: "function",
+    name: tool.name,
+    description,
+    parameters: canonicalizeJson(toolInputSchema(tool.name)),
+  }))
+  const cacheKey = attempt.cacheKey ? promptCacheKey(request.sessionId) : undefined
   // `store: false`: the conversation lives in Runrail's journal, not on the provider's side, and
   // sign-in based endpoints refuse stored responses.
-  return { model: options.model, ...(system === undefined ? {} : { instructions: system }), input, stream: true, store: false, ...(attempt.include ? { include: ["reasoning.encrypted_content"] } : {}), ...(tools.length === 0 ? {} : { tools, ...(attempt.parallel ? { parallel_tool_calls: false } : {}) }), ...(options.maxOutputTokens === undefined ? {} : { max_output_tokens: options.maxOutputTokens }), ...(attempt.thinking ? thinkingFields(options, quirks) : {}) }
+  return { model: options.model, ...(system === undefined ? {} : { instructions: system }), input, stream: true, store: false, ...(cacheKey === undefined ? {} : { prompt_cache_key: cacheKey }), ...(attempt.include ? { include: ["reasoning.encrypted_content"] } : {}), ...(tools.length === 0 ? {} : { tools, ...(attempt.parallel ? { parallel_tool_calls: false } : {}) }), ...(options.maxOutputTokens === undefined ? {} : { max_output_tokens: options.maxOutputTokens }), ...(attempt.thinking ? thinkingFields(options, quirks) : {}) }
 }
 
 function chatContent(request: RunrailContentModelRequest, text: string, last: boolean | undefined): unknown {

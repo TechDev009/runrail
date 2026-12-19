@@ -137,7 +137,11 @@ export async function runCodeMode(options: CodeModeRunOptions): Promise<CodeMode
   let timedOut = false
   let payloadExceeded = false
   let stopping: Promise<void> | undefined
-  const stop = (): Promise<void> => (stopping ??= terminateProcessTree(child))
+  const rpcAbort = new AbortController()
+  const stop = (): Promise<void> => {
+    if (!rpcAbort.signal.aborted) rpcAbort.abort()
+    return (stopping ??= terminateProcessTree(child))
+  }
 
   const timer = setTimeout(() => {
     timedOut = true
@@ -218,9 +222,15 @@ export async function runCodeMode(options: CodeModeRunOptions): Promise<CodeMode
               return
             }
             try {
-              const result = await dispatchCodeModeRpc(method, params, options.policy, options.handlers ?? {}, proposals)
+              const result = await raceAbort(
+                dispatchCodeModeRpc(method, params, options.policy, options.handlers ?? {}, proposals, rpcAbort.signal),
+                rpcAbort.signal,
+              )
               writeFrame({ type: "rpc.result", id, ok: true, result })
             } catch (error) {
+              if (rpcAbort.signal.aborted) {
+                return
+              }
               writeFrame({
                 type: "rpc.result",
                 id,
@@ -378,4 +388,22 @@ export async function runCodeMode(options: CodeModeRunOptions): Promise<CodeMode
 function clamp(value: number, min: number, max: number): number {
   if (!Number.isFinite(value)) return max
   return Math.max(min, Math.min(max, Math.floor(value)))
+}
+
+function raceAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(new Error("CODEMODE_TIMEOUT: execution aborted"))
+  return new Promise<T>((resolvePromise, rejectPromise) => {
+    const onAbort = () => rejectPromise(new Error("CODEMODE_TIMEOUT: execution aborted"))
+    signal.addEventListener("abort", onAbort, { once: true })
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort)
+        resolvePromise(value)
+      },
+      (error) => {
+        signal.removeEventListener("abort", onAbort)
+        rejectPromise(error)
+      },
+    )
+  })
 }

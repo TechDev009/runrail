@@ -104,10 +104,39 @@ function buildSdk(maxMemoryMb: number) {
   return Object.freeze({
     fcg: Object.freeze({
       find: (query: string, options?: unknown) => rpc("fcg.find", query, options),
+      outline: (paths: readonly string[], options?: unknown) => rpc("fcg.outline", paths, options),
+      explore: (query: string, options?: unknown) => rpc("fcg.explore", query, options),
       impact: (symbol: string, options?: unknown) => rpc("fcg.impact", symbol, options),
       slice: (path: string, startLine: number, endLine: number) => rpc("fcg.slice", path, startLine, endLine),
+      sliceMany: (spans: readonly string[], options?: unknown) => rpc("fcg.sliceMany", spans, options),
       trace: (fromSymbol: string, toSymbol: string, options?: unknown) => rpc("fcg.trace", fromSymbol, toSymbol, options),
       affected: (ref?: string) => rpc("fcg.affected", ref),
+      diff: (options?: unknown) => rpc("fcg.diff", options),
+      review: (options?: unknown) => rpc("fcg.review", options),
+      refs: (target: string, options?: unknown) => rpc("fcg.refs", target, options),
+      conflicts: (options?: unknown) => rpc("fcg.conflicts", options),
+      overlap: (options?: unknown) => rpc("fcg.overlap", options),
+      stats: () => rpc("fcg.stats"),
+      dead: (options?: unknown) => rpc("fcg.dead", options),
+      cycles: (options?: unknown) => rpc("fcg.cycles", options),
+      boundaries: () => rpc("fcg.boundaries"),
+      editBatch: (ops: readonly unknown[], options?: unknown) => rpc("fcg.editBatch", ops, options),
+    }),
+    pith: Object.freeze({
+      slice: (artifactId: string, options?: unknown) => rpc("pith.slice", artifactId, options),
+      search: (artifactId: string, query: string, options?: unknown) => rpc("pith.search", artifactId, query, options),
+    }),
+    lsp: Object.freeze({
+      status: () => rpc("lsp.status"),
+      definition: (path: string, line: number, col: number) => rpc("lsp.definition", path, line, col),
+      references: (path: string, line: number, col: number, options?: unknown) => rpc("lsp.references", path, line, col, options),
+      hover: (path: string, line: number, col: number) => rpc("lsp.hover", path, line, col),
+      diagnostics: (path: string) => rpc("lsp.diagnostics", path),
+      symbols: (path: string) => rpc("lsp.symbols", path),
+      callHierarchy: (path: string, line: number, col: number, direction?: string) =>
+        rpc("lsp.callHierarchy", path, line, col, direction),
+      renamePreview: (path: string, line: number, col: number, newName: string) =>
+        rpc("lsp.renamePreview", path, line, col, newName),
     }),
     buffers: Object.freeze({
       list: () => rpc("buffers.list"),

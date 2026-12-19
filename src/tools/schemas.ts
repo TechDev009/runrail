@@ -101,6 +101,18 @@ const SCHEMAS: Readonly<Record<string, ToolInputSchema>> = Object.freeze({
     },
     ["script"],
   ),
+  load_tools: object(
+    {
+      names: {
+        type: "array",
+        minItems: 1,
+        maxItems: 16,
+        items: { type: "string" },
+        description: "Names of deferred tools to load full schemas for.",
+      },
+    },
+    ["names"],
+  ),
   update_plan: object(
     {
       explanation: { type: "string", description: "Optional note about why the plan changed." },

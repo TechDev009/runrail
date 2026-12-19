@@ -48,3 +48,15 @@ export { createGatewayContentModelPort, createGatewayModelAdapter } from "./gate
 export type { GatewayContentModelOptions, GatewayModelAdapterOptions } from "./gateway.ts"
 export { createFallbackModelPort, FallbackModelPort } from "./fallback.ts"
 export type { ModelFallbackOptions } from "./fallback.ts"
+export {
+  classifyTurnComplexity,
+  resolveDynamicThinking,
+  selectTieredModel,
+} from "./tiering.ts"
+export type {
+  DynamicThinkingOptions,
+  TieredModelChoice,
+  TurnComplexity,
+  TurnComplexityInput,
+  TurnComplexityLevel,
+} from "./tiering.ts"

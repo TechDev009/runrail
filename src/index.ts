@@ -292,3 +292,16 @@ export * from "./auth/index.ts"
 export { checkConnection, connectionCheckStatus, type ConnectionCheck, type ConnectionCheckCode, type ConnectionCheckOptions, type ConnectionCheckStatus } from "./connection-check.ts"
 export * from "./share/index.ts"
 export * from "./packages/index.ts"
+export {
+  FcgLspClient,
+  buildScrubbedFcgLspEnv,
+  createLspCodeModeHandlers,
+  resolveFcgBinary,
+} from "./lsp/fcg-lsp-client.ts"
+export type { FcgLspClientOptions } from "./lsp/fcg-lsp-client.ts"
+export {
+  FcgCliClient,
+  createDefaultCodeModeHandlers,
+  createFcgCodeModeHandlers,
+} from "./lsp/fcg-client.ts"
+export type { DefaultCodeModeHandlersHandle, FcgCliClientOptions } from "./lsp/fcg-client.ts"
