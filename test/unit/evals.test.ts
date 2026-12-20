@@ -12,6 +12,9 @@ import { runHeadlessEval } from "../../src/evals/headless.ts"
 import type { RunrailSession } from "../../src/session.ts"
 import { SetupRuns, type SetupTurnRequest } from "../../src/setups/runner.ts"
 import { parseSetup } from "../../src/setups/schema.ts"
+import { WorkflowRuns } from "../../src/workflows/run.ts"
+import { parseWorkflow } from "../../src/workflows/schema.ts"
+import { WorkflowStore } from "../../src/workflows/store.ts"
 
 const cleanup: string[] = []
 afterEach(async () => {
@@ -354,4 +357,65 @@ test("a headless eval runs each case's roles in this process, read only or at Fu
   const [project] = await readdir(join(home, "evals"))
   expect(await readFile(join(home, "evals", project ?? "", status.runId, "results.jsonl"), "utf8")).toContain('"state":"passed"')
   await expect(runHeadlessEval({ cwd: root, suite: "smoke", setupIds: ["missing"], setupsPath, evalsDir: join(home, "evals"), open })).rejects.toMatchObject({ code: "SETUP_NOT_FOUND" })
+})
+
+test("an eval can benchmark an eval-eligible Workflow directly and rejects ineligible ones", async () => {
+  const { root } = await repository()
+  const home = await scratch()
+  const [, item] = await mineCandidates({ root, limit: 10 })
+  const suite = parseSuite({ name: "wf-smoke", check: CHECK, cases: [item] }, "wf-smoke")
+  const checks = new CheckRuns()
+  const setupRuns = new SetupRuns({ check: (input) => checks.run({ ...input, cwd: input.cwd ?? root, timeoutMs: 30_000 }) })
+  const store = new WorkflowStore(join(home, "workflows.json"))
+  const workflowRuns = new WorkflowRuns({
+    root,
+    store,
+    project: "p",
+    setups: { get: async (id) => parseSetup({ id, name: id, roles: { executor: { route: "claude-code" } } }) },
+    setupRuns,
+    createWorktree: async ({ id }) => ({ id, path: join(home, id), cwd: join(home, id) }),
+    check: (input) => checks.run(input),
+    retryMs: 5,
+  })
+  const evals = new EvalRuns({
+    root,
+    dir: join(home, "evals"),
+    setupRuns,
+    workflowRuns,
+    port: {
+      turn: async (_id, request) => {
+        if (request.worktree !== undefined) await writeFile(join(request.worktree.cwd, "src/a.js"), "export const a = 2 // fixed by workflow\n")
+        return { ok: true, text: "Fixed.", tokens: 500 }
+      },
+    },
+    check: (input) => checks.run({ ...input, timeoutMs: 30_000 }),
+    retryMs: 5,
+  })
+  const eligible = parseWorkflow({
+    id: "fast-fix",
+    name: "Fast Fix",
+    kind: "task",
+    input: "task",
+    state: "on",
+    evalEligible: true,
+    steps: [{ id: "fix", kind: "roles", title: "Fix", task: "{task}", roles: { executor: { route: "claude-code", access: "ask" } }, approvePlan: true }],
+  })
+  const ineligible = parseWorkflow({
+    id: "ro-bot",
+    name: "RO Bot",
+    kind: "bot",
+    state: "on",
+    readOnly: true,
+    steps: [{ id: "a", kind: "agent", title: "A", prompt: "p", runsOn: { route: "claude-code" } }],
+  })
+  expect(() => evals.start({ suite, setups: [], workflows: [ineligible], repeats: 1, parallel: 1, maxMinutes: 5 })).toThrow("not eligible")
+  const started = evals.start({ suite, setups: [], workflows: [eligible], repeats: 1, parallel: 1, maxMinutes: 5 })
+  let status = started
+  for (let i = 0; i < 400 && status.state === "running"; i++) {
+    await Bun.sleep(10)
+    status = evals.status(started.runId)
+  }
+  expect(status.state).toBe("succeeded")
+  expect(status.setups).toEqual([{ id: "fast-fix", name: "Fast Fix" }])
+  expect(status.jobs[0]).toMatchObject({ state: "passed", candidateKind: "workflow", setupState: "succeeded", turns: 1, tokens: 500 })
 })

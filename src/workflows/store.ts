@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto"
 import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises"
 import { dirname } from "node:path"
 import { FileLockError, withFileLock } from "../auth/lock.ts"
+import type { BotIssueRef } from "../bots/schema.ts"
 import { nextRun, parseWorkflow, WorkflowError, type Workflow, type WorkflowState, type WorkflowTrigger } from "./schema.ts"
 
 /**
@@ -16,6 +17,7 @@ export interface WorkflowRunRecord {
   readonly runId: string
   readonly trigger: WorkflowTrigger["kind"]
   readonly pr?: number
+  readonly issue?: number
   readonly state: WorkflowRunState
   readonly startedAt: number
   readonly endedAt?: number
@@ -35,9 +37,9 @@ export interface StoredWorkflow extends Workflow {
   /** When a schedule last started it. */
   readonly firedAt?: number
   /**
-   * Pull requests a PR trigger has seen, so each starts one run: `heads` holds the commit each was
-   * last started for (a push starts one more), `fired` when runs started in the last hour, and
-   * `skipped` the pull requests it left alone and why, newest first.
+   * Pull requests or GitHub issues a trigger has seen, so each starts one run: `heads` holds
+   * the commit each PR was last started for (a push starts one more), `fired` when runs started
+   * in the last hour, and `skipped` the pull requests it left alone and why, newest first.
    */
   readonly watch?: WorkflowWatch
   readonly runs: readonly WorkflowRunRecord[]
@@ -75,6 +77,7 @@ export interface DueRun {
   readonly root: string
   readonly trigger: WorkflowTrigger["kind"]
   readonly pr?: PullRequestRef
+  readonly issue?: BotIssueRef
 }
 
 /** Workflows that start by themselves, and the next scheduled start. */
@@ -83,17 +86,20 @@ export interface Upcoming {
   readonly next?: { readonly workflowId: string; readonly name: string; readonly root: string; readonly at: number }
 }
 
+export type PullRequestPoller = (root: string, trigger: "pr-review-requested" | "pr-opened") => Promise<readonly PullRequestRef[]>
+export type IssuePoller = (root: string, labels?: readonly string[]) => Promise<readonly BotIssueRef[]>
+
 export const MAX_WORKFLOWS = 256
 const MAX_RUNS_KEPT = 20
 const MAX_SEEN = 200
 const MAX_PR_RUNS_PER_POLL = 3
-/** Runs one PR trigger starts in an hour, so a busy branch cannot run up the agent's bill. */
+/** Runs one PR or issue trigger starts in an hour by default, so a busy branch cannot run up the agent's bill. */
 export const MAX_PR_RUNS_PER_HOUR = 6
 /** A pull request with more changed lines than this is left alone and says so. */
 export const MAX_PR_CHANGED_LINES = 4_000
 const MAX_SKIPPED = 10
 const HOUR_MS = 3_600_000
-/** A PR trigger asks GitHub at most this often. */
+/** A PR or issue trigger asks GitHub at most this often. */
 export const PR_POLL_MS = 5 * 60_000
 
 export class WorkflowStore {
@@ -156,7 +162,7 @@ export class WorkflowStore {
     }))
   }
 
-  /** Read only: workflows on with a schedule or a PR trigger, and when the soonest schedule fires. */
+  /** Read only: workflows on with a schedule, PR, issue, or webhook trigger, and when the soonest schedule fires. */
   async upcoming(now: number): Promise<Upcoming> {
     let armed = 0
     let next: Upcoming["next"]
@@ -173,33 +179,46 @@ export class WorkflowStore {
 
   /**
    * What is due now, marked as started so it starts once (a run missed while the app was
-   * closed starts once on the next tick). A PR trigger's first look only learns what is open.
+   * closed starts once on the next tick). A PR or issue trigger's first look only learns what is open.
    */
-  async due(now: number, listPullRequests: (root: string, trigger: "pr-review-requested" | "pr-opened") => Promise<readonly PullRequestRef[]>): Promise<readonly DueRun[]> {
-    const polls = await this.#poll(now, listPullRequests)
+  async due(now: number, listPullRequests: PullRequestPoller, listIssues?: IssuePoller): Promise<readonly DueRun[]> {
+    const { prPolls, issuePolls } = await this.#poll(now, listPullRequests, listIssues)
     return this.#change((all) => {
-      const { all: next, due } = settle(all, now, polls)
+      const { all: next, due } = settle(all, now, prPolls, issuePolls)
       return { all: next, result: due }
     })
   }
 
   /**
    * What `due` would start now, marking nothing: the wake service only looks, and
-   * the app it opens starts the runs. Without `listPullRequests`, PR triggers are not asked.
+   * the app it opens starts the runs. Without pollers, PR/issue triggers are not asked.
    */
-  async peek(now: number, listPullRequests?: (root: string, trigger: "pr-review-requested" | "pr-opened") => Promise<readonly PullRequestRef[]>): Promise<readonly DueRun[]> {
-    const polls = listPullRequests === undefined ? new Map<string, readonly PullRequestRef[] | undefined>() : await this.#poll(now, listPullRequests)
-    return settle(await this.#read(), now, polls).due
+  async peek(now: number, listPullRequests?: PullRequestPoller, listIssues?: IssuePoller): Promise<readonly DueRun[]> {
+    const { prPolls, issuePolls } = await this.#poll(now, listPullRequests, listIssues)
+    return settle(await this.#read(), now, prPolls, issuePolls).due
   }
 
-  async #poll(now: number, listPullRequests: (root: string, trigger: "pr-review-requested" | "pr-opened") => Promise<readonly PullRequestRef[]>): Promise<Map<string, readonly PullRequestRef[] | undefined>> {
-    const polls = new Map<string, readonly PullRequestRef[] | undefined>()
+  async #poll(
+    now: number,
+    listPullRequests?: PullRequestPoller,
+    listIssues?: IssuePoller,
+  ): Promise<{
+    readonly prPolls: Map<string, readonly PullRequestRef[] | undefined>
+    readonly issuePolls: Map<string, readonly BotIssueRef[] | undefined>
+  }> {
+    const prPolls = new Map<string, readonly PullRequestRef[] | undefined>()
+    const issuePolls = new Map<string, readonly BotIssueRef[] | undefined>()
+    if (listPullRequests === undefined && listIssues === undefined) return { prPolls, issuePolls }
     for (const item of await this.#read()) {
-      if (item.state !== "on" || (item.trigger.kind !== "pr-review-requested" && item.trigger.kind !== "pr-opened")) continue
+      if (item.state !== "on") continue
       if (item.watch !== undefined && now - item.watch.polledAt < PR_POLL_MS) continue
-      polls.set(item.id, await listPullRequests(item.root, item.trigger.kind).catch(() => undefined))
+      if (listPullRequests !== undefined && (item.trigger.kind === "pr-review-requested" || item.trigger.kind === "pr-opened")) {
+        prPolls.set(item.id, await listPullRequests(item.root, item.trigger.kind).catch(() => undefined))
+      } else if (listIssues !== undefined && item.trigger.kind === "github-issue-opened") {
+        issuePolls.set(item.id, await listIssues(item.root, item.trigger.labels).catch(() => undefined))
+      }
     }
-    return polls
+    return { prPolls, issuePolls }
   }
 
   #change<T>(work: (all: readonly StoredWorkflow[]) => { readonly all: readonly StoredWorkflow[]; readonly result: T }): Promise<T> {
@@ -251,8 +270,13 @@ export class WorkflowStore {
   }
 }
 
-/** What is due at `now` given the PR lists just read, and the workflows marked as started. */
-function settle(all: readonly StoredWorkflow[], now: number, polls: ReadonlyMap<string, readonly PullRequestRef[] | undefined>): { readonly all: readonly StoredWorkflow[]; readonly due: readonly DueRun[] } {
+/** What is due at `now` given the PR and issue lists just read, and the workflows marked as started. */
+function settle(
+  all: readonly StoredWorkflow[],
+  now: number,
+  prPolls: ReadonlyMap<string, readonly PullRequestRef[] | undefined>,
+  issuePolls: ReadonlyMap<string, readonly BotIssueRef[] | undefined>,
+): { readonly all: readonly StoredWorkflow[]; readonly due: readonly DueRun[] } {
   const due: DueRun[] = []
   const next = all.map((item): StoredWorkflow => {
     if (item.state !== "on") return item
@@ -261,8 +285,30 @@ function settle(all: readonly StoredWorkflow[], now: number, polls: ReadonlyMap<
       due.push({ workflowId: item.id, name: item.name, root: item.root, trigger: "schedule" })
       return { ...item, firedAt: now }
     }
-    if (!polls.has(item.id)) return item
-    const open = polls.get(item.id)
+    const maxPerHour = item.budget.maxRunsPerHour ?? MAX_PR_RUNS_PER_HOUR
+    if (item.trigger.kind === "github-issue-opened" && issuePolls.has(item.id)) {
+      const open = issuePolls.get(item.id)
+      if (open === undefined) return { ...item, watch: { ...item.watch, polledAt: now, seen: item.watch?.seen ?? [] } }
+      const seen = new Set(item.watch?.seen ?? [])
+      let fired = (item.watch?.fired ?? []).filter((at) => now - at < HOUR_MS)
+      let started = 0
+      for (const issue of open) {
+        if (item.watch === undefined) {
+          seen.add(issue.number)
+          continue
+        }
+        if (seen.has(issue.number)) continue
+        if (started >= MAX_PR_RUNS_PER_POLL || fired.length >= maxPerHour) continue
+        due.push({ workflowId: item.id, name: item.name, root: item.root, trigger: "github-issue-opened", issue })
+        started += 1
+        fired = [...fired, now]
+        seen.add(issue.number)
+      }
+      const kept = [...seen].slice(-MAX_SEEN)
+      return { ...item, watch: { polledAt: now, seen: kept, ...(fired.length === 0 ? {} : { fired }) } }
+    }
+    if (!prPolls.has(item.id)) return item
+    const open = prPolls.get(item.id)
     if (open === undefined) return { ...item, watch: { ...item.watch, polledAt: now, seen: item.watch?.seen ?? [] } }
     const seen = new Set(item.watch?.seen ?? [])
     const heads: Record<string, string> = { ...item.watch?.heads }
@@ -299,8 +345,8 @@ function settle(all: readonly StoredWorkflow[], now: number, polls: ReadonlyMap<
         if (pr.head !== undefined) heads[key] = pr.head
         continue
       }
-      if (started >= MAX_PR_RUNS_PER_POLL || fired.length >= MAX_PR_RUNS_PER_HOUR) {
-        if (fired.length >= MAX_PR_RUNS_PER_HOUR) skip(pr, "rate-limited")
+      if (started >= MAX_PR_RUNS_PER_POLL || fired.length >= maxPerHour) {
+        if (fired.length >= maxPerHour) skip(pr, "rate-limited")
         continue
       }
       due.push({ workflowId: item.id, name: item.name, root: item.root, trigger: item.trigger.kind, pr })
@@ -323,8 +369,23 @@ function settle(all: readonly StoredWorkflow[], now: number, polls: ReadonlyMap<
 
 /** The workflow alone, without what the store keeps beside it. */
 function plainOf(workflow: Workflow): Workflow {
-  const { id, name, description, state, trigger, where, steps, budget, proposedBy } = workflow
-  return { id, name, ...(description === undefined ? {} : { description }), state, trigger, where, steps, budget, ...(proposedBy === undefined ? {} : { proposedBy }) }
+  const { id, name, description, kind, state, trigger, input, readOnly, persona, evalEligible, where, steps, budget, proposedBy } = workflow
+  return {
+    id,
+    name,
+    ...(description === undefined ? {} : { description }),
+    ...(kind === undefined ? {} : { kind }),
+    state,
+    trigger,
+    ...(input === undefined ? {} : { input }),
+    ...(readOnly === true ? { readOnly: true as const } : {}),
+    ...(persona === undefined ? {} : { persona }),
+    ...(evalEligible === undefined ? {} : { evalEligible }),
+    where,
+    steps,
+    budget,
+    ...(proposedBy === undefined ? {} : { proposedBy }),
+  }
 }
 
 /** A stored entry, or nothing when it no longer parses: one bad entry never hides the rest. */

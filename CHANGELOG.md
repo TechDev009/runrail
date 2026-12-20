@@ -16,7 +16,14 @@ All notable changes to Runrail will be documented here.
 - Improve provider, connector, setup, and verification handling across native
   sessions.
 - Skip descending into generated folders during workspace tree listings and
-  report truncation when entry bounds are hit.
+  report truncation when entry bounds are hit, with an optional query filter.
+- Add validated workflow definitions and execution for scheduled and manual
+  automations, tasks, and bots, including approval waits, retries, resumable
+  runs, and bounded webhook triggers.
+- Add scoped project and personal memory with keyword and semantic recall,
+  source management, and configurable embeddings.
+- Add bounded PTY-backed terminal sessions and control RPC support for
+  workflows, memory, evaluations, and terminal operations.
 
 ## [0.5.0] - 2026-12-17
 

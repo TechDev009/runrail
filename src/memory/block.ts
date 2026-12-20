@@ -17,6 +17,12 @@ export function recallBlock(result: RecallResult, label: (hit: RecallResult["hit
   return `\n\n${OPEN}\n${[...lines, ...note].join("\n")}\n${CLOSE}`
 }
 
+export function pinnedBlock(memories: readonly { readonly scope: string; readonly source: { readonly kind: string; readonly ref?: string }; readonly text: string }[], label: (item: { readonly scope: string; readonly source: { readonly kind: string; readonly ref?: string } }) => string): string {
+  if (memories.length === 0) return ""
+  const lines = memories.map((item, index) => `[p${String(index + 1)}] ${label(item).replace(/[:\n]/g, " ")}: ${oneLine(item.text)}`)
+  return `\n\n[Runrail pinned memories: standing facts and preferences to keep in mind]\n${lines.join("\n")}\n[End pinned memories]`
+}
+
 /** Where a memory came from, in words. */
 export function memoryLabel(scope: string, source: { readonly kind: string; readonly ref?: string }): string {
   const owner = scope === "person" ? "your memory" : scope === "external" ? "memory server" : "project memory"
@@ -29,6 +35,6 @@ export function memoryLabel(scope: string, source: { readonly kind: string; read
 
 function oneLine(text: string): string {
   // A memory cannot end the block early or open another one.
-  const line = text.replace(/\s+/g, " ").replace(/\[(?=(?:End )?(?:Runrail )?recalled memories)/gi, "(").trim()
+  const line = text.replace(/\s+/g, " ").replace(/\[(?=(?:End )?(?:Runrail )?(?:recalled|pinned) memories)/gi, "(").trim()
   return line.length > MAX_TEXT ? `${line.slice(0, MAX_TEXT - 1)}…` : line
 }

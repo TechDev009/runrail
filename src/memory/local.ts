@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto"
 import { mkdirSync } from "node:fs"
 import { dirname } from "node:path"
 import { blobVector, codeDistance, signCode, similarity, vectorBlob } from "./embeddings.ts"
-import { MemoryError, memoryText, queryTerms, recallScore, type Memory, type MemoryAdd, type MemoryListInput, type MemoryProvider, type MemoryScope, type RecallHit } from "./types.ts"
+import { MemoryError, memoryText, queryTerms, recallScore, type Memory, type MemoryAdd, type MemoryListInput, type MemoryProvider, type MemoryScope, type RecallHit, type RecallOptions } from "./types.ts"
 
 /**
  * Memories in one SQLite file (`~/.runrail/memory/memory.db`), searched with FTS5. Every project's
@@ -26,6 +26,7 @@ interface Row {
   readonly source_ref: string | null
   readonly created_at: number
   readonly updated_at: number
+  readonly pinned?: number
 }
 
 function codeBlob(code: Uint32Array): Uint8Array {
@@ -38,6 +39,7 @@ function toMemory(row: Row): Memory {
     scope: row.scope,
     text: row.text,
     source: { kind: row.source_kind, ...(row.source_id === null ? {} : { id: row.source_id }), ...(row.source_ref === null ? {} : { ref: row.source_ref }) },
+    ...(row.pinned === 1 ? { pinned: true } : {}),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   }
@@ -76,10 +78,13 @@ export class LocalMemory implements MemoryProvider {
       source_id TEXT,
       source_ref TEXT,
       created_at INTEGER NOT NULL,
-      updated_at INTEGER NOT NULL
+      updated_at INTEGER NOT NULL,
+      pinned INTEGER NOT NULL DEFAULT 0
     )`)
+    if (!this.#hasPinned()) this.#db.run("ALTER TABLE memories ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")
     this.#db.run("CREATE INDEX IF NOT EXISTS memories_scope ON memories (scope, updated_at)")
     this.#db.run("CREATE INDEX IF NOT EXISTS memories_source ON memories (source_id, source_ref)")
+    this.#db.run("CREATE INDEX IF NOT EXISTS memories_pinned ON memories (scope, pinned, updated_at)")
     this.#db.run("CREATE TABLE IF NOT EXISTS source_refs (source_id TEXT NOT NULL, ref TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY (source_id, ref))")
     this.#db.run("CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(text, content='memories', content_rowid='rowid', tokenize='porter unicode61')")
     this.#db.run("CREATE TRIGGER IF NOT EXISTS memories_ai AFTER INSERT ON memories BEGIN INSERT INTO memories_fts(rowid, text) VALUES (new.rowid, new.text); END")
@@ -95,17 +100,25 @@ export class LocalMemory implements MemoryProvider {
     this.#db.run("CREATE TRIGGER IF NOT EXISTS memory_vectors_au AFTER UPDATE OF text ON memories BEGIN DELETE FROM memory_vectors WHERE memory_id = old.id; END")
   }
 
-  /** The memories sharing the most of the query's words; ties go to the better FTS5 rank. */
-  async recall(query: string, scopes: readonly MemoryScope[], limit: number): Promise<readonly RecallHit[]> {
+  /** The memories sharing the most of the query's words; ties go to the better FTS5 rank, then newest. */
+  async recall(query: string, scopes: readonly MemoryScope[], limit: number, options?: RecallOptions): Promise<readonly RecallHit[]> {
     const terms = queryTerms(query)
     if (terms.length === 0 || scopes.length === 0) return []
-    const marks = scopes.map(() => "?").join(", ")
-    const match = terms.map((term) => `"${term}"`).join(" OR ")
+    const where: string[] = [`memories_fts MATCH ?`, `m.scope IN (${scopes.map(() => "?").join(", ")})`]
+    const values: (string | number)[] = [terms.map((term) => `"${term}"`).join(" OR "), ...scopes]
+    if (options?.excludeSources !== undefined && options.excludeSources.length > 0) {
+      where.push(`m.source_kind NOT IN (${options.excludeSources.map(() => "?").join(", ")})`)
+      values.push(...options.excludeSources)
+    }
+    if (options?.excludeIds !== undefined && options.excludeIds.length > 0) {
+      where.push(`m.id NOT IN (${options.excludeIds.map(() => "?").join(", ")})`)
+      values.push(...options.excludeIds)
+    }
     const candidates = this.#db
       .query<Row & { readonly rowid: number }, (string | number)[]>(
-        `SELECT m.rowid, m.* FROM memories_fts f JOIN memories m ON m.rowid = f.rowid WHERE memories_fts MATCH ? AND m.scope IN (${marks}) ORDER BY bm25(memories_fts) LIMIT ${String(CANDIDATES)}`,
+        `SELECT m.rowid, m.* FROM memories_fts f JOIN memories m ON m.rowid = f.rowid WHERE ${where.join(" AND ")} ORDER BY bm25(memories_fts) LIMIT ${String(CANDIDATES)}`,
       )
-      .all(match, ...scopes)
+      .all(...values)
     if (candidates.length === 0) return []
     const ids = candidates.map((row) => row.rowid)
     const idMarks = ids.map(() => "?").join(", ")
@@ -115,7 +128,7 @@ export class LocalMemory implements MemoryProvider {
     }
     return candidates
       .map((row, rank) => ({ hit: { ...toMemory(row), score: recallScore(matched.get(row.rowid) ?? 0, terms.length) }, rank }))
-      .sort((a, b) => b.hit.score - a.hit.score || a.rank - b.rank)
+      .sort((a, b) => b.hit.score - a.hit.score || a.rank - b.rank || b.hit.updatedAt - a.hit.updatedAt)
       .slice(0, limit)
       .map((entry) => entry.hit)
   }
@@ -124,14 +137,15 @@ export class LocalMemory implements MemoryProvider {
     const text = memoryText(input.text)
     const now = this.#now()
     const source = input.source ?? { kind: "manual" as const }
+    const pinned = input.pinned === true
     const id = `mem-${randomUUID()}`
     // Immediate, so another engine on the same file cannot count the same free slot.
     this.#db.transaction(() => {
       this.#admit(1)
-      this.#db.query("INSERT INTO memories (id, scope, text, source_kind, source_id, source_ref, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)").run(id, input.scope, text, source.kind, source.id ?? null, source.ref ?? null, now, now)
+      this.#db.query("INSERT INTO memories (id, scope, text, source_kind, source_id, source_ref, created_at, updated_at, pinned) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)").run(id, input.scope, text, source.kind, source.id ?? null, source.ref ?? null, now, now, pinned ? 1 : 0)
     }).immediate()
     this.#changed()
-    return { id, scope: input.scope, text, source, createdAt: now, updatedAt: now }
+    return { id, scope: input.scope, text, source, ...(pinned ? { pinned: true } : {}), createdAt: now, updatedAt: now }
   }
 
   #admit(adding: number): void {
@@ -139,12 +153,30 @@ export class LocalMemory implements MemoryProvider {
     if (count + adding > this.#max) throw new MemoryError("MEMORY_LIMIT", `memory holds at most ${String(this.#max)} entries; forget some first`)
   }
 
-  async update(id: string, value: string): Promise<Memory> {
+  async update(id: string, value: string, pinned?: boolean): Promise<Memory> {
     const text = memoryText(value)
-    const changed = this.#db.query("UPDATE memories SET text = ?, updated_at = ? WHERE id = ?").run(text, this.#now(), id)
+    const changed = pinned === undefined
+      ? this.#db.query("UPDATE memories SET text = ?, updated_at = ? WHERE id = ?").run(text, this.#now(), id)
+      : this.#db.query("UPDATE memories SET text = ?, pinned = ?, updated_at = ? WHERE id = ?").run(text, pinned ? 1 : 0, this.#now(), id)
     if (changed.changes === 0) throw new MemoryError("MEMORY_NOT_FOUND", "no memory has that id")
     this.#changed()
     return this.#get(id)
+  }
+
+  async setPinned(id: string, pinned: boolean): Promise<Memory> {
+    const changed = this.#db.query("UPDATE memories SET pinned = ?, updated_at = ? WHERE id = ?").run(pinned ? 1 : 0, this.#now(), id)
+    if (changed.changes === 0) throw new MemoryError("MEMORY_NOT_FOUND", "no memory has that id")
+    this.#changed()
+    return this.#get(id)
+  }
+
+  pinned(scopes: readonly MemoryScope[], limit = 20): readonly Memory[] {
+    if (scopes.length === 0 || limit < 1) return []
+    const marks = scopes.map(() => "?").join(", ")
+    return this.#db
+      .query<Row, (string | number)[]>(`SELECT * FROM memories WHERE pinned = 1 AND scope IN (${marks}) ORDER BY updated_at DESC LIMIT ?`)
+      .all(...scopes, Math.min(limit, 50))
+      .map(toMemory)
   }
 
   async forget(id: string): Promise<boolean> {
@@ -153,7 +185,7 @@ export class LocalMemory implements MemoryProvider {
     return forgotten
   }
 
-  async list(input: MemoryListInput): Promise<readonly Memory[]> {
+  #listWhere(input: Omit<MemoryListInput, "limit" | "offset">): { readonly clause: string; readonly values: (string | number)[] } {
     const where: string[] = []
     const values: (string | number)[] = []
     if (input.scopes !== undefined) {
@@ -164,6 +196,18 @@ export class LocalMemory implements MemoryProvider {
       where.push("source_id = ?")
       values.push(input.sourceId)
     }
+    if (input.sourceKinds !== undefined && input.sourceKinds.length > 0) {
+      where.push(`source_kind IN (${input.sourceKinds.map(() => "?").join(", ")})`)
+      values.push(...input.sourceKinds)
+    }
+    if (input.excludeSources !== undefined && input.excludeSources.length > 0) {
+      where.push(`source_kind NOT IN (${input.excludeSources.map(() => "?").join(", ")})`)
+      values.push(...input.excludeSources)
+    }
+    if (input.pinned !== undefined) {
+      where.push("pinned = ?")
+      values.push(input.pinned ? 1 : 0)
+    }
     if (input.before !== undefined) {
       where.push("updated_at < ?")
       values.push(input.before)
@@ -173,7 +217,19 @@ export class LocalMemory implements MemoryProvider {
       where.push("rowid IN (SELECT rowid FROM memories_fts WHERE memories_fts MATCH ?)")
       values.push(terms.map((term) => `"${term}"`).join(" AND "))
     }
-    const sql = `SELECT * FROM memories ${where.length === 0 ? "" : `WHERE ${where.join(" AND ")}`} ORDER BY updated_at DESC LIMIT ${String(Math.min(Math.max(1, input.limit), 500))}`
+    return { clause: where.length === 0 ? "" : `WHERE ${where.join(" AND ")}`, values }
+  }
+
+  count(input: Omit<MemoryListInput, "limit" | "offset">): number {
+    const { clause, values } = this.#listWhere(input)
+    return this.#db.query<{ readonly n: number }, (string | number)[]>(`SELECT count(*) AS n FROM memories ${clause}`).get(...values)?.n ?? 0
+  }
+
+  async list(input: MemoryListInput): Promise<readonly Memory[]> {
+    const { clause, values } = this.#listWhere(input)
+    const limit = Math.min(Math.max(1, input.limit), 500)
+    const offset = Math.max(0, Math.floor(input.offset ?? 0))
+    const sql = `SELECT * FROM memories ${clause} ORDER BY pinned DESC, updated_at DESC LIMIT ${String(limit)} OFFSET ${String(offset)}`
     return this.#db.query<Row, (string | number)[]>(sql).all(...values).map(toMemory)
   }
 
@@ -267,11 +323,12 @@ export class LocalMemory implements MemoryProvider {
   }
 
   /** The memories closest in meaning to `query`, a unit vector from the same model, most similar first. */
-  similar(model: string, query: Float32Array, scopes: readonly MemoryScope[], limit: number): readonly SimilarHit[] {
+  similar(model: string, query: Float32Array, scopes: readonly MemoryScope[], limit: number, options?: RecallOptions): readonly SimilarHit[] {
     if (scopes.length === 0 || limit < 1) return []
     // One read transaction, so the codes and the vectors compared come from the same moment of the file.
     const scored = this.#db.transaction(() => {
-      const candidates = this.#closest(model, signCode(query), scopes)
+      const excluded = this.#excludedIds(scopes, options)
+      const candidates = this.#closest(model, signCode(query), scopes, excluded)
       if (candidates.length === 0) return []
       return this.#db
         .query<{ readonly id: string; readonly vector: Uint8Array }, string[]>(`SELECT memory_id AS id, vector FROM memory_vectors WHERE model = ? AND memory_id IN (${candidates.map(() => "?").join(", ")})`)
@@ -289,16 +346,36 @@ export class LocalMemory implements MemoryProvider {
     })
   }
 
+  #excludedIds(scopes: readonly MemoryScope[], options?: RecallOptions): ReadonlySet<string> | undefined {
+    const excludeSources = options?.excludeSources
+    const excludeIds = options?.excludeIds
+    const hasSources = excludeSources !== undefined && excludeSources.length > 0
+    const hasIds = excludeIds !== undefined && excludeIds.length > 0
+    if (!hasSources && !hasIds) return undefined
+    const excluded = new Set<string>(excludeIds ?? [])
+    if (hasSources) {
+      const scopeMarks = scopes.map(() => "?").join(", ")
+      const sourceMarks = excludeSources.map(() => "?").join(", ")
+      for (const row of this.#db.query<{ readonly id: string }, string[]>(`SELECT id FROM memories WHERE scope IN (${scopeMarks}) AND source_kind IN (${sourceMarks})`).all(...scopes, ...excludeSources)) excluded.add(row.id)
+    }
+    return excluded.size === 0 ? undefined : excluded
+  }
+
   /** The ids of the memories whose codes differ least from `code`, at most `closestByCode` of them. */
-  #closest(model: string, code: Uint32Array, scopes: readonly MemoryScope[]): readonly string[] {
+  #closest(model: string, code: Uint32Array, scopes: readonly MemoryScope[], excluded?: ReadonlySet<string>): readonly string[] {
     const known = this.#scopeCodes(model, scopes)
-    if (known.ids.length <= this.#closestByCode) return known.ids
     if (known.words !== code.length) return []
-    const distances = new Uint16Array(known.ids.length)
+    if (excluded === undefined && known.ids.length <= this.#closestByCode) return known.ids
+    const activeIndices: number[] = []
+    for (let index = 0; index < known.ids.length; index += 1) {
+      if (excluded === undefined || !excluded.has(known.ids[index]!)) activeIndices.push(index)
+    }
+    if (activeIndices.length <= this.#closestByCode) return activeIndices.map((index) => known.ids[index]!)
+    const distances = new Uint16Array(activeIndices.length)
     const counts = new Uint32Array(code.length * 32 + 1)
-    for (let index = 0; index < distances.length; index += 1) {
-      const distance = codeDistance(code, known.codes, index * known.words)
-      distances[index] = distance
+    for (let i = 0; i < activeIndices.length; i += 1) {
+      const distance = codeDistance(code, known.codes, activeIndices[i]! * known.words)
+      distances[i] = distance
       counts[distance]! += 1
     }
     // Every code closer than `cutoff` is kept, and as many at `cutoff` as there is room for.
@@ -307,9 +384,10 @@ export class LocalMemory implements MemoryProvider {
     while (closer + counts[cutoff]! < this.#closestByCode) closer += counts[cutoff++]!
     let room = this.#closestByCode - closer
     const kept: string[] = []
-    distances.forEach((distance, index) => {
-      if (distance < cutoff || (distance === cutoff && room-- > 0)) kept.push(known.ids[index]!)
-    })
+    for (let i = 0; i < activeIndices.length; i += 1) {
+      const distance = distances[i]!
+      if (distance < cutoff || (distance === cutoff && room-- > 0)) kept.push(known.ids[activeIndices[i]!]!)
+    }
     return kept
   }
 
@@ -328,6 +406,10 @@ export class LocalMemory implements MemoryProvider {
     usable.forEach((row, index) => codes.set(new Uint32Array(row.code.slice().buffer), index * words))
     this.#codes = { key, version, generation: this.#generation, ids: usable.map((row) => row.id), codes, words }
     return this.#codes
+  }
+
+  #hasPinned(): boolean {
+    return this.#db.query<{ readonly name: string }, []>("PRAGMA table_info(memories)").all().some((column) => column.name === "pinned")
   }
 
   #hasCodes(): boolean {

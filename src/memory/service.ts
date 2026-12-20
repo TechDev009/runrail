@@ -7,7 +7,7 @@ import { MAX_EMBED_BATCH, meaningFloor, NOISE_TEXTS, type Embed, type EmbeddingC
 import { LocalMemory, type SimilarHit } from "./local.ts"
 import { McpMemory, parseMcpMemoryConfig, SERVER_MEMORY_PRESET, type McpMemoryConfig } from "./mcp.ts"
 import { MemorySources } from "./sources.ts"
-import { MemoryError, type Memory, type MemoryProvider, type MemoryScope, type RecallHit } from "./types.ts"
+import { MemoryError, type Memory, type MemoryProvider, type MemoryScope, type RecallHit, type RecallOptions } from "./types.ts"
 import { GitError } from "../git/errors.ts"
 import { runGit } from "../git/run.ts"
 import { writeFileAtomic } from "../runtime/atomic-write.ts"
@@ -73,7 +73,8 @@ const INDEX_RETRY_MAX_MS = 30 * 60_000
 const MESSAGE_RECALL = 3
 // Searched deeper than kept, so third-party hits left out do not crowd out the person's own.
 const RECALL_SEARCH = 10
-const THIRD_PARTY: ReadonlySet<string> = new Set(["github", "feed"])
+export const THIRD_PARTY_SOURCES: readonly ("github" | "feed")[] = ["github", "feed"]
+const THIRD_PARTY: ReadonlySet<string> = new Set(THIRD_PARTY_SOURCES)
 
 const BOT_SCOPE_ID = /^bot:[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/
 
@@ -260,54 +261,64 @@ export class MemoryService {
    * embedding model picked, the local memories closest in meaning, fused by rank. With an external
    * server, sources (always local) are searched too; a failing server falls back to local, and says so.
    */
-  async recall(query: string, scopes: readonly MemoryScope[], limit: number): Promise<RecallResult> {
+  async recall(query: string, scopes: readonly MemoryScope[], limit: number, options?: RecallOptions): Promise<RecallResult> {
     const provider = await this.provider()
-    if (provider.kind === "local") return { hits: await this.#localRecall(query, scopes, limit) }
+    if (provider.kind === "local") return { hits: await this.#localRecall(query, scopes, limit, options) }
     let external: RecallResult["hits"]
     try {
-      external = (await provider.recall(query, scopes, limit)).map((hit) => ({ ...hit, from: "mcp" as const }))
+      external = (await provider.recall(query, scopes, limit, options)).map((hit) => ({ ...hit, from: "mcp" as const }))
     } catch (error) {
-      return { hits: await this.#localRecall(query, scopes, limit), fellBack: error instanceof MemoryError ? error.message : "the memory server failed" }
+      return { hits: await this.#localRecall(query, scopes, limit, options), fellBack: error instanceof MemoryError ? error.message : "the memory server failed" }
     }
-    const hits = [...external.filter((hit) => hit.score >= RECALL_FLOOR), ...(await this.#localRecall(query, scopes, limit))].sort((a, b) => b.score - a.score)
+    const excluded = new Set(options?.excludeIds ?? [])
+    const excludedSources = new Set<string>(options?.excludeSources ?? [])
+    const filteredExternal = external.filter((hit) => hit.score >= RECALL_FLOOR && !excluded.has(hit.id) && !excludedSources.has(hit.source.kind))
+    const hits = [...filteredExternal, ...(await this.#localRecall(query, scopes, limit, options))].sort((a, b) => b.score - a.score)
     return { hits: hits.slice(0, limit) }
   }
 
-  async #localRecall(query: string, scopes: readonly MemoryScope[], limit: number): Promise<RecallResult["hits"]> {
-    const keyword = await this.local.recall(query, scopes, limit)
+  async #localRecall(query: string, scopes: readonly MemoryScope[], limit: number, options?: RecallOptions): Promise<RecallResult["hits"]> {
+    const keyword = await this.local.recall(query, scopes, limit, options)
     const choice = (await this.settings()).embeddings
-    const meaning = await this.#meaning(choice, query, scopes, limit)
+    const meaning = await this.#meaning(choice, query, scopes, limit, options)
     return fuse(keyword, meaning, limit, choice?.floor ?? MEANING_FLOOR)
   }
 
   /** The local memories closest in meaning, or nothing when no model is picked or it does not answer in time. */
-  async #meaning(choice: EmbeddingSettings | undefined, query: string, scopes: readonly MemoryScope[], limit: number): Promise<readonly SimilarHit[]> {
+  async #meaning(choice: EmbeddingSettings | undefined, query: string, scopes: readonly MemoryScope[], limit: number, options?: RecallOptions): Promise<readonly SimilarHit[]> {
     if (choice === undefined || this.options.embed === undefined) return []
     try {
       const [vector] = await this.options.embed(choice, [query.slice(0, MAX_QUERY_EMBED_CHARS)], AbortSignal.any([AbortSignal.timeout(QUERY_EMBED_MS), this.#stop.signal]))
-      return vector === undefined ? [] : this.local.similar(choice.model, vector, scopes, limit)
+      return vector === undefined ? [] : this.local.similar(choice.model, vector, scopes, limit, options)
     } catch (error) {
       this.#problem = problemOf(error)
       return []
     }
   }
 
+  /** Standing rules pinned in the given scopes, always attached to messages. */
+  pinned(scopes: readonly MemoryScope[], limit = 20): readonly Memory[] {
+    return this.local.pinned(scopes, limit)
+  }
+
   /**
    * Recall for a message about to be sent: never slower than `waitMs`, local memory after that.
-   * Text from an issue or a feed anyone can write never joins a message by itself; `recall` still finds it.
+   * Text from an issue or a feed anyone can write is excluded in SQL so it never crowds out or
+   * joins a message by itself; `recall` still finds it when requested.
    */
-  async recallForMessage(query: string, waitMs = 4_000): Promise<RecallResult> {
+  async recallForMessage(query: string, waitMs = 4_000, options?: { readonly excludeIds?: readonly string[] }): Promise<RecallResult> {
     const scopes = this.scopes(undefined)
+    const recallOptions: RecallOptions = { excludeSources: THIRD_PARTY_SOURCES, ...(options?.excludeIds === undefined ? {} : { excludeIds: options.excludeIds }) }
     const own = (result: RecallResult): RecallResult => ({ ...result, hits: result.hits.filter((hit) => !THIRD_PARTY.has(hit.source.kind)).slice(0, MESSAGE_RECALL) })
     let timer: ReturnType<typeof setTimeout> | undefined
     const late = new Promise<RecallResult>((resolve) => {
-      timer = setTimeout(() => void this.local.recall(query, scopes, RECALL_SEARCH).then(
+      timer = setTimeout(() => void this.local.recall(query, scopes, RECALL_SEARCH, recallOptions).then(
         (hits) => resolve({ hits: hits.filter((hit) => hit.score >= RECALL_FLOOR).map((hit) => ({ ...hit, from: "local" as const })), fellBack: "it took too long" }),
         () => resolve({ hits: [], fellBack: "it took too long" }),
       ), waitMs)
     })
     try {
-      return own(await Promise.race([this.recall(query, scopes, RECALL_SEARCH), late]))
+      return own(await Promise.race([this.recall(query, scopes, RECALL_SEARCH, recallOptions), late]))
     } finally {
       clearTimeout(timer)
     }
@@ -316,15 +327,26 @@ export class MemoryService {
   async status(): Promise<{
     readonly provider: { readonly kind: "local" | "mcp"; readonly name?: string }
     readonly health: { readonly ok: boolean; readonly detail?: string }
-    readonly counts: Readonly<Record<ScopeName, number>>
+    readonly counts: Readonly<Record<ScopeName, number>> & { readonly pinned?: number; readonly curatedProject?: number; readonly curatedPerson?: number; readonly sources?: number }
   }> {
     const provider = await this.provider()
     const counts = this.local.counts()
     const semantic = await this.semanticStatus()
+    const projectScopes = this.projectScope === undefined ? [] : [this.projectScope]
+    const allScopes = [...projectScopes, "person" as MemoryScope]
+    const curatedKinds = ["manual", "suggested"] as const
+    const sourceKinds = ["folder", "github", "feed"] as const
     return {
       provider: provider.kind === "local" ? { kind: "local" } : { kind: "mcp", name: (provider as McpMemory).config.name },
       health: await provider.health(),
-      counts: { project: this.projectScope === undefined ? 0 : (counts[this.projectScope] ?? 0), person: counts.person ?? 0 },
+      counts: {
+        project: this.projectScope === undefined ? 0 : (counts[this.projectScope] ?? 0),
+        person: counts.person ?? 0,
+        pinned: this.local.count({ scopes: allScopes, pinned: true }),
+        curatedProject: projectScopes.length === 0 ? 0 : this.local.count({ scopes: projectScopes, sourceKinds: curatedKinds }),
+        curatedPerson: this.local.count({ scopes: ["person"], sourceKinds: curatedKinds }),
+        sources: this.local.count({ scopes: allScopes, sourceKinds }),
+      },
       ...(semantic === undefined ? {} : { semantic }),
     }
   }

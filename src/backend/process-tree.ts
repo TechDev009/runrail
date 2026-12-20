@@ -43,6 +43,18 @@ function signalProcessGroup(child: { readonly pid: number; kill: (signal?: NodeJ
       // Fall back to the runtime handle when the group is already gone.
     }
   }
+  if (process.platform === "win32" && signal === "SIGKILL" && Number.isSafeInteger(child.pid) && child.pid > 0) {
+    try {
+      // Tear down the whole descendant tree on Windows so shell/CLI child processes do not leak.
+      Bun.spawnSync(["taskkill", "/T", "/F", "/PID", String(child.pid)], {
+        stdin: "ignore",
+        stdout: "ignore",
+        stderr: "ignore",
+      })
+    } catch {
+      // Fall back to direct kill below if taskkill is unavailable.
+    }
+  }
   try {
     child.kill(signal)
   } catch {

@@ -55,13 +55,13 @@ import { SetupStore } from "./setups/store.ts"
 import { linkDependencies, mineCandidates, validateCase } from "./evals/mine.ts"
 import { EvalRuns } from "./evals/run.ts"
 import { EvalError, MAX_CASES, parseSuite, SuiteStore } from "./evals/suite.ts"
-import { memoryLabel, recallBlock } from "./memory/block.ts"
+import { memoryLabel, pinnedBlock, recallBlock } from "./memory/block.ts"
 import { embedTexts } from "./memory/embeddings.ts"
 import { MemoryService, resolveProjectKey } from "./memory/service.ts"
 import { parseContact, parseMessage, parseSubscription, PushError, sendPush, vapidKeys, type Vapid } from "./push/web-push.ts"
 import { MemoryError } from "./memory/types.ts"
-import { MAX_WEBHOOK_INPUT, WorkflowRuns } from "./workflows/run.ts"
-import { parseProposalBlock, parseWorkflow, WorkflowError, type Workflow } from "./workflows/schema.ts"
+import { MAX_TASK_INPUT, MAX_WEBHOOK_INPUT, WorkflowRuns } from "./workflows/run.ts"
+import { isWorkflowEvalEligible, parseProposalBlock, parseWorkflow, WORKFLOW_TEMPLATES, WorkflowError, type Workflow } from "./workflows/schema.ts"
 import { WorkflowStore, type PullRequestRef } from "./workflows/store.ts"
 import { pullRequestRef, watchedPullRequests } from "./workflows/pull-requests.ts"
 import { BotRuns, botIssueRef, watchedIssues } from "./bots/runner.ts"
@@ -481,6 +481,7 @@ async function serveControl(
       root: workspaceRoot,
       dir: join(resolve(options.evalsDir ?? join(homedir(), ".runrail", "evals")), createHash("sha256").update(workspaceRoot).digest("hex").slice(0, 16)),
       setupRuns,
+      workflowRuns: () => services.workflowRuns,
       check: (input) => checks.run({ ...input, timeoutMs: CHECK_DEFAULT_TIMEOUT_MS }),
       stopCheck: (id) => checks.stop(id),
     }),
@@ -491,6 +492,9 @@ async function serveControl(
       project: await resolveProjectKey(workspaceRoot),
       setups: { get: (id) => setups.runnable(id) },
       setupRuns,
+      memory: {
+        recall: (query, scopes, limit) => services.memory.open().recall(query, scopes, limit),
+      },
       createWorktree: async ({ id, pr }) => {
         const revision = pr === undefined ? undefined : (await git.fetch({ pullRequest: pr })).revision
         const created = await worktrees.create({ id, branch: `runrail/${id}`, ...(revision === undefined ? {} : { revision }) })
@@ -1140,6 +1144,7 @@ async function dispatch(
     case "eval.list":
     case "eval.stop":
       return evalRpc(services, controller.session.policy.root, method, params)
+    case "workflow.templates":
     case "workflow.list":
     case "workflow.get":
     case "workflow.save":
@@ -4221,6 +4226,8 @@ async function workflowRpc(services: ControlServices, root: string, method: stri
   }
   try {
     switch (method) {
+      case "workflow.templates":
+        return { templates: WORKFLOW_TEMPLATES }
       case "workflow.list": {
         const live = new Set(services.workflowRuns.list().map((run) => run.runId))
         const now = Date.now()
@@ -4259,15 +4266,38 @@ async function workflowRpc(services: ControlServices, root: string, method: stri
       case "workflow.delete":
         return await services.workflows.delete(id(), project)
       case "workflow.due":
-        return { due: await services.workflows.due(Date.now(), services.pullRequestsFor) }
+        return { due: await services.workflows.due(Date.now(), services.pullRequestsFor, services.issuesFor) }
       case "workflow.upcoming":
         return await services.workflows.upcoming(Date.now())
       case "workflow.run.start": {
-        const trigger = params.trigger === undefined ? "manual" : params.trigger === "manual" || params.trigger === "schedule" || params.trigger === "pr-review-requested" || params.trigger === "pr-opened" || params.trigger === "webhook" ? params.trigger : invalid("trigger must be manual, schedule, pr-review-requested, pr-opened or webhook")
+        const trigger =
+          params.trigger === undefined
+            ? "manual"
+            : params.trigger === "manual" ||
+                params.trigger === "schedule" ||
+                params.trigger === "pr-review-requested" ||
+                params.trigger === "pr-opened" ||
+                params.trigger === "github-issue-opened" ||
+                params.trigger === "webhook"
+              ? params.trigger
+              : invalid("trigger must be manual, schedule, pr-review-requested, pr-opened, github-issue-opened or webhook")
         const [pr] = params.pr === undefined ? [] : pullRequestRef(params.pr)
         if (params.pr !== undefined && pr === undefined) invalid("pr must name a pull request number")
+        const [issue] = params.issue === undefined ? [] : botIssueRef(params.issue)
+        if (params.issue !== undefined && issue === undefined) invalid("issue must name an issue number")
         const input = params.input === undefined ? undefined : webhookInput(params.input, trigger)
-        return await services.workflowRuns.start(id(), { kind: trigger, ...(pr === undefined ? {} : { pr }), ...(input === undefined ? {} : { input }) })
+        const task =
+          params.task === undefined
+            ? undefined
+            : typeof params.task === "string" && params.task.trim().length > 0 && params.task.length <= MAX_TASK_INPUT && !params.task.includes("\0")
+              ? params.task.trim()
+              : invalid(`task must be text up to ${String(MAX_TASK_INPUT)} characters`)
+        const checkout = params.checkout === true
+        return await services.workflowRuns.start(
+          id(),
+          { kind: trigger, ...(pr === undefined ? {} : { pr }), ...(issue === undefined ? {} : { issue }), ...(input === undefined ? {} : { input }), ...(task === undefined ? {} : { task }) },
+          checkout ? { checkout: true } : {},
+        )
       }
       case "workflow.run.status":
         return services.workflowRuns.status(runId())
@@ -4281,7 +4311,16 @@ async function workflowRpc(services: ControlServices, root: string, method: stri
   } catch (error) {
     if (error instanceof SetupError) throw new ControlRpcError(`CONTROL_${error.code}`, error.code === "SETUP_NOT_FOUND" ? 404 : error.code === "SETUP_UNTRUSTED" ? 409 : 400, error.message)
     if (!(error instanceof WorkflowError)) throw error
-    const status = error.code === "WORKFLOW_INVALID" ? 400 : error.code === "WORKFLOW_NOT_FOUND" || error.code === "WORKFLOW_RUN_NOT_FOUND" ? 404 : error.code === "WORKFLOW_STORE_FAILED" ? 500 : 409
+    const status =
+      error.code === "WORKFLOW_INVALID"
+        ? 400
+        : error.code === "WORKFLOW_NOT_FOUND" || error.code === "WORKFLOW_RUN_NOT_FOUND"
+          ? 404
+          : error.code === "WORKFLOW_RATE_LIMITED"
+            ? 429
+            : error.code === "WORKFLOW_STORE_FAILED"
+              ? 500
+              : 409
     throw new ControlRpcError(`CONTROL_${error.code}`, status, error.message)
   }
 }
@@ -4420,16 +4459,27 @@ async function botRpc(services: ControlServices, root: string, method: string, p
 
 const MAX_RECALL_QUERY = 20_000
 
-/** Appends what the message recalls; a memory failure never stops the message. */
+/** Appends pinned standing rules and what the message recalls; a memory failure never stops the message. */
 async function withRecall(memory: MemoryService, input: RunrailControlInput): Promise<RunrailControlInput> {
   const text = typeof input === "string" ? input : input.text
   try {
-    const block = recallBlock(await memory.recallForMessage(text.slice(0, MAX_RECALL_QUERY)), (hit) => memoryLabel(memory.scopeName(hit.scope), hit.source))
+    const label = (hit: { readonly scope: string; readonly source: { readonly kind: string; readonly id?: string; readonly ref?: string } }) => memoryLabel(memory.scopeName(hit.scope), hit.source)
+    const pinned = memory.pinned(memory.scopes(undefined), 20)
+    const pBlock = pinnedBlock(pinned, label)
+    const rBlock = recallBlock(await memory.recallForMessage(text.slice(0, MAX_RECALL_QUERY), 4_000, pinned.length === 0 ? undefined : { excludeIds: pinned.map((m) => m.id) }), label)
+    const block = `${pBlock}${rBlock}`
     if (block.length === 0) return input
     return typeof input === "string" ? `${text}${block}` : { ...input, text: `${text}${block}` }
   } catch {
     return input
   }
+}
+
+const VALID_SOURCE_KINDS = new Set(["manual", "suggested", "folder", "github", "feed"])
+function parseSourceKinds(value: unknown, field: string): readonly ("manual" | "suggested" | "folder" | "github" | "feed")[] | undefined {
+  if (value === undefined) return undefined
+  if (!Array.isArray(value) || value.length === 0 || value.length > 5 || value.some((item) => typeof item !== "string" || !VALID_SOURCE_KINDS.has(item))) invalid(`${field} must list valid source kinds`)
+  return value as readonly ("manual" | "suggested" | "folder" | "github" | "feed")[]
 }
 
 /** Memory: `project` and `person` scopes, recall, edits, the provider, and sources. */
@@ -4444,26 +4494,56 @@ async function memoryRpc(memory: MemoryService, method: string, params: Record<s
       case "memory.recall": {
         const query = params.query
         if (typeof query !== "string" || query.length > MAX_RECALL_QUERY) invalid(`query must be text up to ${String(MAX_RECALL_QUERY)} characters`)
-        const result = await memory.recall(query, memory.scopes(params.scopes), parseOptionalBound(params.limit, 1, 10, "limit") ?? 3)
-        return { ...result, hits: result.hits.map(named) }
+        const includeThirdParty = params.includeThirdParty !== false
+        const excludeIds = Array.isArray(params.excludeIds) ? params.excludeIds.filter((item): item is string => typeof item === "string" && item.length <= 80) : undefined
+        const excludeSources = includeThirdParty ? undefined : (["github", "feed"] as const)
+        const recallOptions = excludeSources === undefined && (excludeIds === undefined || excludeIds.length === 0) ? undefined : { ...(excludeSources === undefined ? {} : { excludeSources }), ...(excludeIds === undefined || excludeIds.length === 0 ? {} : { excludeIds }) }
+        const result = await memory.recall(query, memory.scopes(params.scopes), parseOptionalBound(params.limit, 1, 10, "limit") ?? 3, recallOptions)
+        let attachRank = 0
+        const hits = result.hits.map((hit) => {
+          const thirdParty = hit.source.kind === "github" || hit.source.kind === "feed"
+          const wouldAttach = !thirdParty && attachRank < 3
+          if (wouldAttach) attachRank += 1
+          return { ...named(hit), wouldAttach }
+        })
+        return { ...result, hits }
       }
       case "memory.add": {
         const kind = params.source === undefined || params.source === "manual" ? "manual" : params.source === "suggested" ? "suggested" : invalid("source must be manual or suggested")
-        return named(await (await memory.provider()).add({ scope: memory.scope(params.scope), text: typeof params.text === "string" ? params.text : "", source: { kind } }))
+        const pinned = params.pinned === undefined ? undefined : typeof params.pinned === "boolean" ? params.pinned : invalid("pinned must be true or false")
+        return named(await (await memory.provider()).add({ scope: memory.scope(params.scope), text: typeof params.text === "string" ? params.text : "", source: { kind }, ...(pinned === undefined ? {} : { pinned }) }))
       }
-      case "memory.update":
-        return named(await (await memory.provider()).update(id(), typeof params.text === "string" ? params.text : ""))
+      case "memory.update": {
+        const targetId = id()
+        const pinned = params.pinned === undefined ? undefined : typeof params.pinned === "boolean" ? params.pinned : invalid("pinned must be true or false")
+        if (params.text === undefined && pinned !== undefined) return named(await memory.local.setPinned(targetId, pinned))
+        return named(await (await memory.provider()).update(targetId, typeof params.text === "string" ? params.text : "", pinned))
+      }
       case "memory.forget":
         return { forgotten: await (await memory.provider()).forget(id()) }
       case "memory.list": {
-        const scopes = params.scope === undefined ? memory.scopes(undefined) : [memory.scope(params.scope)]
+        const scopes = params.scopes !== undefined ? memory.scopes(params.scopes) : params.scope === undefined ? memory.scopes(undefined) : [memory.scope(params.scope)]
         const query = params.query === undefined ? undefined : typeof params.query === "string" && params.query.length <= 500 ? params.query : invalid("query must be text up to 500 characters")
         const sourceId = params.sourceId === undefined ? undefined : typeof params.sourceId === "string" && params.sourceId.length <= 80 ? params.sourceId : invalid("sourceId is invalid")
+        const sourceKinds = parseSourceKinds(params.sourceKinds, "sourceKinds")
+        const excludeSources = parseSourceKinds(params.excludeSources, "excludeSources")
+        const pinned = params.pinned === undefined ? undefined : typeof params.pinned === "boolean" ? params.pinned : invalid("pinned must be true or false")
         const before = parseOptionalBound(params.before, 0, Number.MAX_SAFE_INTEGER, "before")
+        const offset = parseOptionalBound(params.offset, 0, 50_000, "offset")
+        const filter = {
+          scopes,
+          ...(query === undefined ? {} : { query }),
+          ...(sourceId === undefined ? {} : { sourceId }),
+          ...(sourceKinds === undefined ? {} : { sourceKinds }),
+          ...(excludeSources === undefined ? {} : { excludeSources }),
+          ...(pinned === undefined ? {} : { pinned }),
+          ...(before === undefined ? {} : { before }),
+        }
         // Sources always live locally, so their entries are read there whatever the provider.
         const provider = sourceId === undefined ? await memory.provider() : memory.local
-        const listed = await provider.list({ scopes, limit: parseOptionalBound(params.limit, 1, 500, "limit") ?? 100, ...(query === undefined ? {} : { query }), ...(sourceId === undefined ? {} : { sourceId }), ...(before === undefined ? {} : { before }) })
-        return { memories: listed.map(named) }
+        const listed = await provider.list({ ...filter, limit: parseOptionalBound(params.limit, 1, 500, "limit") ?? 100, ...(offset === undefined ? {} : { offset }) })
+        const total = provider === memory.local ? memory.local.count(filter) : listed.length
+        return { memories: listed.map(named), total }
       }
       case "memory.settings.get":
         return await memory.settings()
@@ -4523,10 +4603,23 @@ async function evalRpc(services: ControlServices, root: string, method: string, 
       }
       case "eval.run": {
         const suite = await services.suites.get(typeof params.suite === "string" ? params.suite : invalid("suite is required"))
-        const ids = params.setupIds
-        if (!Array.isArray(ids) || ids.length === 0 || ids.length > MAX_EVAL_SETUPS || new Set(ids).size !== ids.length) invalid(`setupIds must list 1 to ${String(MAX_EVAL_SETUPS)} different setups`)
+        const setupIds = params.setupIds === undefined ? [] : params.setupIds
+        const workflowIds = params.workflowIds === undefined ? [] : params.workflowIds
+        if (!Array.isArray(setupIds) || !Array.isArray(workflowIds)) invalid("setupIds and workflowIds must be lists of ids")
+        const totalIds = setupIds.length + workflowIds.length
+        if (totalIds === 0 || totalIds > MAX_EVAL_SETUPS || new Set([...setupIds, ...workflowIds]).size !== totalIds) invalid(`setupIds and workflowIds must list 1 to ${String(MAX_EVAL_SETUPS)} different candidates`)
         const setups = []
-        for (const id of ids) setups.push(await services.setups.runnable(typeof id === "string" ? id : invalid("setupIds must be setup ids")))
+        for (const id of setupIds) setups.push(await services.setups.runnable(typeof id === "string" ? id : invalid("setupIds must be setup ids")))
+        const workflows: Workflow[] = []
+        if (workflowIds.length > 0) {
+          const project = await resolveProjectKey(root)
+          for (const id of workflowIds) {
+            const wf = await services.workflows.get(typeof id === "string" ? id : invalid("workflowIds must be workflow ids"), project)
+            if (wf.state === "proposed") throw new WorkflowError("WORKFLOW_PROPOSED", "approve a proposed workflow before evaluating it")
+            if (!isWorkflowEvalEligible(wf)) invalid(`workflow "${wf.name}" is not eligible for evals`)
+            workflows.push(wf)
+          }
+        }
         const only = params.cases
         if (only !== undefined && (!Array.isArray(only) || only.length === 0 || only.length > MAX_CASES || !only.every((id) => typeof id === "string"))) invalid("cases must list case ids")
         const cases = only === undefined ? suite.cases : suite.cases.filter((item) => (only as string[]).includes(item.id))
@@ -4534,6 +4627,7 @@ async function evalRpc(services: ControlServices, root: string, method: string, 
         return services.evalRuns.start({
           suite: { ...suite, cases },
           setups,
+          ...(workflows.length === 0 ? {} : { workflows }),
           repeats: parseOptionalBound(params.repeats, 1, 5, "repeats") ?? 1,
           parallel: parseOptionalBound(params.parallel, 1, 4, "parallel") ?? 1,
           maxMinutes: parseOptionalBound(params.maxMinutes, 1, 1_440, "maxMinutes") ?? 120,
@@ -4548,6 +4642,7 @@ async function evalRpc(services: ControlServices, root: string, method: string, 
     }
   } catch (error) {
     if (error instanceof SetupError) throw new ControlRpcError(`CONTROL_${error.code}`, error.code === "SETUP_NOT_FOUND" ? 404 : error.code === "SETUP_UNTRUSTED" ? 409 : 400, error.message)
+    if (error instanceof WorkflowError) throw new ControlRpcError(`CONTROL_${error.code}`, error.code === "WORKFLOW_NOT_FOUND" ? 404 : error.code === "WORKFLOW_PROPOSED" ? 409 : 400, error.message)
     if (!(error instanceof EvalError)) throw error
     const status = error.code === "EVAL_INVALID" ? 400 : error.code === "EVAL_NOT_FOUND" || error.code === "EVAL_RUN_NOT_FOUND" ? 404 : error.code === "EVAL_LIMIT" ? 429 : 500
     throw new ControlRpcError(`CONTROL_${error.code}`, status, error.message)
