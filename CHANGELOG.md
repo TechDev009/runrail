@@ -15,6 +15,8 @@ All notable changes to Runrail will be documented here.
   tracking.
 - Improve provider, connector, setup, and verification handling across native
   sessions.
+- Skip descending into generated folders during workspace tree listings and
+  report truncation when entry bounds are hit.
 
 ## [0.5.0] - 2026-12-17
 

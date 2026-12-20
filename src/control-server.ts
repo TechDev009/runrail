@@ -33,7 +33,7 @@ import { PtyAgentBackendError } from "./backend/pty-agent.ts"
 import { parseAnswers, parseFollowUp, type ApprovalAnswers, type FollowUp } from "./harness/questions.ts"
 import { FileTranscriptStore, peekTranscript, RUNRAIL_TRANSCRIPT_VERSION, TranscriptStoreError, type TranscriptAppendInput, type TranscriptReadOptions } from "./transcript/index.ts"
 import { continueTranscript } from "./session/carryover.ts"
-import { createWorkspacePolicy, DEFAULT_MAX_FILE_BYTES, filteredEnvironment, type WorkspacePolicy } from "./workspace/policy.ts"
+import { createWorkspacePolicy, DEFAULT_MAX_FILE_BYTES, filteredEnvironment, type WorkspacePolicy, type WorkspaceReport } from "./workspace/policy.ts"
 import { WorkspaceEditError, saveOverRead, textHash } from "./workspace/edit.ts"
 import {
   RUNRAIL_TERMINAL_MAX_INPUT_BYTES,
@@ -3255,8 +3255,10 @@ async function listWorkspace(policy: WorkspacePolicy, params: Record<string, unk
   const path = parseWorkspacePath(params.path, "path", true)
   const maxDepth = parseOptionalBound(params.maxDepth, 0, 16, "maxDepth") ?? 2
   const maxEntries = parseOptionalBound(params.maxEntries, 1, 2_048, "maxEntries") ?? 256
+  const report: WorkspaceReport = { truncated: false, skipped: 0 }
   try {
-    return { path, entries: await policy.list(path, maxDepth, maxEntries) }
+    const entries = await policy.list(path, maxDepth, maxEntries, report)
+    return { path, entries, ...(report.truncated ? { truncated: true } : {}) }
   } catch (error) {
     throw mapWorkspaceError(error)
   }
