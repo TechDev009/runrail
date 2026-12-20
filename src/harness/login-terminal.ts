@@ -76,7 +76,6 @@ export function createToolLogins(options: { readonly maxLogins?: number; readonl
 
   return {
     start(input) {
-      if (process.platform === "win32") throw new ToolLoginError("TOOL_LOGIN_UNAVAILABLE", "sign-in terminals are not supported on Windows")
       // One sign-in per connection: starting again replaces the one left open.
       for (const [loginId, login] of logins) if (login.connectionId === input.connectionId) void end(loginId)
       if (logins.size >= maxLogins) throw new ToolLoginError("TOOL_LOGIN_LIMIT", "too many sign-ins are open")

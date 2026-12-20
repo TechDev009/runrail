@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm } from "node:fs/promises"
 import { join } from "node:path"
 import { parseCliArgs } from "../../src/cli.ts"
 import { startRunrailControlRpcServer } from "../../src/control-server.ts"
-import { PTY_TERMINAL_CHUNK_BYTES, createPtyTerminalBridge } from "../../src/terminal/pty.ts"
+import { PTY_TERMINAL_CHUNK_BYTES, checkTerminalShell, createPtyTerminalBridge, defaultShellArgs, listWindowsShells } from "../../src/terminal/pty.ts"
 
 const token = "control-pty-token-1234567890abcdef"
 const cleanup: (() => Promise<void>)[] = []
@@ -143,4 +143,29 @@ test("--terminal is a control-only flag", () => {
   expect(() => parseCliArgs(["run", "--cwd", "/tmp/project", "--terminal", "task"])).toThrow("--terminal requires the control command")
   expect(parseCliArgs(["control", "--cwd", "/tmp/project", "--exit-on-stdin-close"])).toMatchObject({ command: "control", exitOnStdinClose: true })
   expect(() => parseCliArgs(["run", "--cwd", "/tmp/project", "--exit-on-stdin-close", "task"])).toThrow("--exit-on-stdin-close requires the control command")
+})
+
+test("Windows shell allowlist, matching, and default args", () => {
+  const present = new Set([
+    "C:\\Program Files\\PowerShell\\7\\pwsh.exe",
+    "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+    "C:\\Windows\\System32\\cmd.exe",
+    "C:\\Program Files\\Git\\bin\\bash.exe",
+  ])
+  const shells = listWindowsShells(
+    { SystemRoot: "C:\\Windows", ProgramFiles: "C:\\Program Files", "ProgramFiles(x86)": "C:\\Program Files (x86)" },
+    (path) => present.has(path),
+  )
+  expect(shells).toEqual([
+    "C:\\Program Files\\PowerShell\\7\\pwsh.exe",
+    "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+    "C:\\Windows\\System32\\cmd.exe",
+    "C:\\Program Files\\Git\\bin\\bash.exe",
+  ])
+  expect(checkTerminalShell("c:/program files/powershell/7/pwsh.exe", shells, "win32")).toBe("C:\\Program Files\\PowerShell\\7\\pwsh.exe")
+  expect(() => checkTerminalShell("C:\\Windows\\System32\\calc.exe", shells, "win32")).toThrow(TypeError)
+  expect(defaultShellArgs("C:\\Program Files\\PowerShell\\7\\pwsh.exe", "win32")).toEqual([])
+  expect(defaultShellArgs("C:\\Windows\\System32\\cmd.exe", "win32")).toEqual([])
+  expect(defaultShellArgs("C:\\Program Files\\Git\\bin\\bash.exe", "win32")).toEqual(["-l"])
+  expect(defaultShellArgs("/bin/zsh", "darwin")).toEqual(["-l"])
 })
