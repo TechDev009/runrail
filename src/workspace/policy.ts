@@ -193,7 +193,9 @@ function rootPolicy(root: string): RootPolicy {
       return { path: relative(root, finalPath), bytes }
     },
     async list(input = "", maxDepth = 1, maxEntries = 256, report) {
-      return walk(input, (path) => path.length > 0, maxDepth, maxEntries, undefined, report)
+      // Do not descend into generated folders during tree listing; they remain listed as
+      // directories and can still be listed directly because `walk` sets `insideGenerated`.
+      return walk(input, (path) => path.length > 0, maxDepth, maxEntries, (name) => !GENERATED_FOLDERS.has(name.toLowerCase()), report)
     },
     async find(input = "", pattern, maxDepth = 16, maxEntries = 256, report) {
       const matcher = globMatcher(pattern)
