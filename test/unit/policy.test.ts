@@ -138,3 +138,29 @@ test("search treats skip and ignore as literal file contents", async () => {
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test("list with query finds deep files by multi-token and subsequence match and skips generated folders", async () => {
+  const root = await mkdtemp(join(tmpdir(), "runrail-list-query-"))
+  try {
+    await mkdir(join(root, "src/ui/inspector/deep"), { recursive: true })
+    await mkdir(join(root, "node_modules/pkg/deep"), { recursive: true })
+    await writeFile(join(root, "src/ui/inspector/deep/FilesPane.tsx"), "export {}\n")
+    await writeFile(join(root, "src/ui/inspector/deep/OtherView.tsx"), "export {}\n")
+    await writeFile(join(root, "node_modules/pkg/deep/FilesPane.tsx"), "export {}\n")
+    const policy = await createWorkspacePolicy(root)
+
+    // Multi-token substring match skips node_modules by default.
+    const byTokens = await policy.list(undefined, 16, 100, undefined, "deep filespane")
+    expect(byTokens.map((entry) => entry.path)).toEqual(["src/ui/inspector/deep/FilesPane.tsx"])
+
+    // Fuzzy subsequence match works across path segments.
+    const bySubseq = await policy.list(undefined, 16, 100, undefined, "fpane")
+    expect(bySubseq.map((entry) => entry.path)).toEqual(["src/ui/inspector/deep/FilesPane.tsx"])
+
+    // Explicitly naming node_modules in query includes it.
+    const inGenerated = await policy.list(undefined, 16, 100, undefined, "node_modules filespane")
+    expect(inGenerated.map((entry) => entry.path)).toEqual(["node_modules/pkg/deep/FilesPane.tsx"])
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})

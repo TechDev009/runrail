@@ -40,7 +40,7 @@ export interface WorkspacePolicy {
   resolveForWrite(path: string): Promise<string>
   read(path: string, maxBytes?: number): Promise<string>
   write(path: string, content: string, maxBytes?: number): Promise<{ readonly path: string; readonly bytes: number }>
-  list(path?: string, maxDepth?: number, maxEntries?: number, report?: WorkspaceReport): Promise<readonly WorkspaceEntry[]>
+  list(path?: string, maxDepth?: number, maxEntries?: number, report?: WorkspaceReport, query?: string): Promise<readonly WorkspaceEntry[]>
   find(path: string | undefined, pattern: string, maxDepth?: number, maxEntries?: number, report?: WorkspaceReport): Promise<readonly WorkspaceEntry[]>
   search(
     path: string | undefined,
@@ -77,9 +77,9 @@ export async function createWorkspacePolicy(rootInput: string, foldersInput: rea
       const written = await from.write(input, content, maxBytes)
       return { path: join(from.root, written.path), bytes: written.bytes }
     },
-    async list(input = "", maxDepth, maxEntries, report) {
+    async list(input = "", maxDepth, maxEntries, report, query) {
       const from = owner(input)
-      return from === undefined ? primary.list(input, maxDepth, maxEntries, report) : absolute(from, await from.list(input, maxDepth, maxEntries, report))
+      return from === undefined ? primary.list(input, maxDepth, maxEntries, report, query) : absolute(from, await from.list(input, maxDepth, maxEntries, report, query))
     },
     async find(input = "", pattern, maxDepth, maxEntries, report) {
       const from = owner(input)
@@ -192,7 +192,22 @@ function rootPolicy(root: string): RootPolicy {
       }
       return { path: relative(root, finalPath), bytes }
     },
-    async list(input = "", maxDepth = 1, maxEntries = 256, report) {
+    async list(input = "", maxDepth = 1, maxEntries = 256, report, query) {
+      if (query !== undefined) {
+        if (typeof query !== "string" || query.length > 200 || query.includes("\0"))
+          throw new TypeError("workspace list query is invalid")
+        const tokens = query.trim().toLowerCase().split(/\s+/).filter((token) => token.length > 0)
+        if (tokens.length > 0) {
+          return walk(
+            input,
+            (path, type) => type === "file" && matchesPathQuery(path, tokens),
+            maxDepth,
+            maxEntries,
+            (name) => !GENERATED_FOLDERS.has(name.toLowerCase()) || tokens.includes(name.toLowerCase()),
+            report,
+          )
+        }
+      }
       // Do not descend into generated folders during tree listing; they remain listed as
       // directories and can still be listed directly because `walk` sets `insideGenerated`.
       return walk(input, (path) => path.length > 0, maxDepth, maxEntries, (name) => !GENERATED_FOLDERS.has(name.toLowerCase()), report)
@@ -431,4 +446,18 @@ function globMatcher(pattern: string): (path: string) => boolean {
   if (typeof pattern !== "string" || pattern.length === 0 || pattern.length > 256)
     throw new TypeError("workspace find pattern is invalid")
   return (path) => wildcardMatch(pattern, path)
+}
+
+function matchesPathQuery(path: string, tokens: readonly string[]): boolean {
+  const lower = path.replace(/\\/g, "/").toLowerCase()
+  for (const token of tokens) {
+    if (lower.includes(token)) continue
+    let pos = 0
+    for (let index = 0; index < token.length; index += 1) {
+      const found = lower.indexOf(token[index]!, pos)
+      if (found < 0) return false
+      pos = found + 1
+    }
+  }
+  return true
 }

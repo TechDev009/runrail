@@ -3253,11 +3253,15 @@ async function workspaceFor(controller: RunrailSessionController, services: Cont
 
 async function listWorkspace(policy: WorkspacePolicy, params: Record<string, unknown>): Promise<unknown> {
   const path = parseWorkspacePath(params.path, "path", true)
-  const maxDepth = parseOptionalBound(params.maxDepth, 0, 16, "maxDepth") ?? 2
+  const rawQuery = params.query === undefined ? undefined : typeof params.query === "string" ? params.query.trim() : invalid("query must be a string")
+  if (rawQuery !== undefined && (rawQuery.length > 200 || rawQuery.includes("\0")))
+    throw new ControlRpcError("CONTROL_INVALID_INPUT", 400, "query is invalid")
+  const query = rawQuery !== undefined && rawQuery.length > 0 ? rawQuery : undefined
+  const maxDepth = parseOptionalBound(params.maxDepth, 0, 16, "maxDepth") ?? (query === undefined ? 2 : 16)
   const maxEntries = parseOptionalBound(params.maxEntries, 1, 2_048, "maxEntries") ?? 256
   const report: WorkspaceReport = { truncated: false, skipped: 0 }
   try {
-    const entries = await policy.list(path, maxDepth, maxEntries, report)
+    const entries = await policy.list(path, maxDepth, maxEntries, report, query)
     return { path, entries, ...(report.truncated ? { truncated: true } : {}) }
   } catch (error) {
     throw mapWorkspaceError(error)
