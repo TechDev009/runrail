@@ -63,7 +63,14 @@ test("memory: add to the project and the person, recall above the floor, list by
   expect((await other.rpc("memory.recall", { query: "deploy staging" })).body.result.hits).toEqual([])
 
   expect((await rpc("memory.forget", { id: project.id })).body.result).toEqual({ forgotten: true })
-  expect((await rpc("memory.status")).body.result.counts).toEqual({ project: 0, person: 1 })
+  expect((await rpc("memory.status")).body.result.counts).toEqual({
+    project: 0,
+    person: 1,
+    pinned: 0,
+    curatedProject: 0,
+    curatedPerson: 1,
+    sources: 0,
+  })
 })
 
 test("memory: a folder source syncs, is listed with its entries, and takes them with it when removed", async () => {
