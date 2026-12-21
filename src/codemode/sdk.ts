@@ -46,6 +46,32 @@ export interface CodeModeFcgSliceOptions {
   readonly maxTokens?: number
 }
 
+export interface CodeModeFcgPlanOptions {
+  readonly hops?: number
+  readonly includeTests?: boolean
+  readonly maxTokens?: number
+}
+
+export interface CodeModeFcgAuditOptions {
+  readonly pathPrefix?: string
+  readonly includeTests?: boolean
+  readonly limit?: number
+  readonly maxTokens?: number
+}
+
+export interface CodeModeFcgClonesOptions {
+  readonly pathPrefix?: string
+  readonly minNodes?: number
+  readonly limit?: number
+  readonly maxTokens?: number
+}
+
+export interface CodeModeFcgQueryOptions {
+  readonly pathPrefix?: string
+  readonly limit?: number
+  readonly maxTokens?: number
+}
+
 export interface CodeModeFcgExploreResult {
   readonly query: string
   readonly text: string
@@ -235,6 +261,10 @@ export interface CodeModeSDK {
     slice(path: string, startLine: number, endLine: number): Promise<string>
     sliceMany(spans: readonly string[], options?: CodeModeFcgSliceOptions): Promise<string>
     trace(fromSymbol: string, toSymbol: string, options?: { readonly maxDepth?: number }): Promise<readonly string[]>
+    plan(target: string, options?: CodeModeFcgPlanOptions): Promise<unknown>
+    audit(options?: CodeModeFcgAuditOptions): Promise<unknown>
+    clones(options?: CodeModeFcgClonesOptions): Promise<unknown>
+    query(pattern: string, options?: CodeModeFcgQueryOptions): Promise<unknown>
     affected(ref?: string): Promise<readonly string[]>
     diff(options?: CodeModeFcgDiffOptions): Promise<unknown>
     review(options?: CodeModeFcgReviewOptions): Promise<unknown>
@@ -295,6 +325,10 @@ export interface CodeModeHostHandlers {
   readonly fcgSlice?: (path: string, startLine: number, endLine: number, signal?: AbortSignal) => Promise<string>
   readonly fcgSliceMany?: (spans: readonly string[], options?: CodeModeFcgSliceOptions, signal?: AbortSignal) => Promise<string>
   readonly fcgTrace?: (fromSymbol: string, toSymbol: string, options?: { readonly maxDepth?: number }, signal?: AbortSignal) => Promise<readonly string[]>
+  readonly fcgPlan?: (target: string, options?: CodeModeFcgPlanOptions, signal?: AbortSignal) => Promise<unknown>
+  readonly fcgAudit?: (options?: CodeModeFcgAuditOptions, signal?: AbortSignal) => Promise<unknown>
+  readonly fcgClones?: (options?: CodeModeFcgClonesOptions, signal?: AbortSignal) => Promise<unknown>
+  readonly fcgQuery?: (pattern: string, options?: CodeModeFcgQueryOptions, signal?: AbortSignal) => Promise<unknown>
   readonly fcgAffected?: (ref?: string, signal?: AbortSignal) => Promise<readonly string[]>
   readonly fcgDiff?: (options?: CodeModeFcgDiffOptions, signal?: AbortSignal) => Promise<unknown>
   readonly fcgReview?: (options?: CodeModeFcgReviewOptions, signal?: AbortSignal) => Promise<unknown>
@@ -360,6 +394,10 @@ impact(s:string,o?:{direction?:"callers"|"callees"|"both";includeTests?:boolean;
 slice(p:string,a:number,b:number):Promise<string>;
 sliceMany(s:string[],o?:{contextLines?:number;maxTokens?:number}):Promise<string>;
 trace(a:string,b:string,o?:{maxDepth?:number}):Promise<string[]>;
+plan(t:string,o?:{hops?:number;includeTests?:boolean;maxTokens?:number}):U;
+audit(o?:{pathPrefix?:string;includeTests?:boolean;limit?:number;maxTokens?:number}):U;
+clones(o?:{pathPrefix?:string;minNodes?:number;limit?:number;maxTokens?:number}):U;
+query(pat:string,o?:{pathPrefix?:string;limit?:number;maxTokens?:number}):U;
 affected(r?:string):Promise<string[]>;
 diff(o?:{paths?:string[];ref?:string;context?:number;summary?:boolean;maxTokens?:number}):U;
 review(o?:{ref?:string;hops?:number;markdown?:boolean}):U;
@@ -540,8 +578,67 @@ export async function dispatchCodeModeRpc(
     case "fcg.trace": {
       const fromSymbol = requireSafeText(params[0], "fromSymbol", 512)
       const toSymbol = requireSafeText(params[1], "toSymbol", 512)
-      const opts = isRecord(params[2]) ? { maxDepth: optionalInt(params[2].maxDepth, 1, 16) } : undefined
+      const opts = isRecord(params[2]) ? { maxDepth: optionalInt(params[2].maxDepth, 1, 12) } : undefined
       return handlers.fcgTrace ? handlers.fcgTrace(fromSymbol, toSymbol, opts, signal) : []
+    }
+    case "fcg.plan": {
+      const target = requireSafeText(params[0], "target", 512)
+      const opts: CodeModeFcgPlanOptions | undefined = isRecord(params[1])
+        ? {
+            hops: optionalInt(params[1].hops, 1, 3),
+            includeTests: typeof params[1].includeTests === "boolean" ? params[1].includeTests : undefined,
+            maxTokens: optionalInt(params[1].maxTokens, 100, 16_000),
+          }
+        : undefined
+      return handlers.fcgPlan ? handlers.fcgPlan(target, opts, signal) : {}
+    }
+    case "fcg.audit": {
+      let pathPrefix: string | undefined
+      if (isRecord(params[0]) && params[0].pathPrefix !== undefined) {
+        pathPrefix = optionalSafeOption(params[0].pathPrefix, "pathPrefix", 512)
+        if (pathPrefix !== undefined) assertNotSensitivePath(pathPrefix)
+      }
+      const opts: CodeModeFcgAuditOptions | undefined = isRecord(params[0])
+        ? {
+            pathPrefix,
+            includeTests: typeof params[0].includeTests === "boolean" ? params[0].includeTests : undefined,
+            limit: optionalInt(params[0].limit, 1, 512),
+            maxTokens: optionalInt(params[0].maxTokens, 64, 32_000),
+          }
+        : undefined
+      return handlers.fcgAudit ? handlers.fcgAudit(opts, signal) : {}
+    }
+    case "fcg.clones": {
+      let pathPrefix: string | undefined
+      if (isRecord(params[0]) && params[0].pathPrefix !== undefined) {
+        pathPrefix = optionalSafeOption(params[0].pathPrefix, "pathPrefix", 512)
+        if (pathPrefix !== undefined) assertNotSensitivePath(pathPrefix)
+      }
+      const opts: CodeModeFcgClonesOptions | undefined = isRecord(params[0])
+        ? {
+            pathPrefix,
+            minNodes: optionalInt(params[0].minNodes, 5, 500),
+            limit: optionalInt(params[0].limit, 1, 200),
+            maxTokens: optionalInt(params[0].maxTokens, 64, 32_000),
+          }
+        : undefined
+      return handlers.fcgClones ? handlers.fcgClones(opts, signal) : {}
+    }
+    case "fcg.query": {
+      const pattern = requireSafeText(params[0], "pattern", 2048)
+      let pathPrefix: string | undefined
+      if (isRecord(params[1]) && params[1].pathPrefix !== undefined) {
+        pathPrefix = optionalSafeOption(params[1].pathPrefix, "pathPrefix", 512)
+        if (pathPrefix !== undefined) assertNotSensitivePath(pathPrefix)
+      }
+      const opts: CodeModeFcgQueryOptions | undefined = isRecord(params[1])
+        ? {
+            pathPrefix,
+            limit: optionalInt(params[1].limit, 1, 256),
+            maxTokens: optionalInt(params[1].maxTokens, 64, 32_000),
+          }
+        : undefined
+      return handlers.fcgQuery ? handlers.fcgQuery(pattern, opts, signal) : {}
     }
     case "fcg.affected": {
       const ref = params[0] === undefined ? undefined : optionalSafeOption(params[0], "ref", 256)
