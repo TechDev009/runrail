@@ -70,6 +70,7 @@ import { BOT_TEMPLATES, BotError, parseBot, type BotIssueRef, type BotTrigger } 
 import { BotStore } from "./bots/store.ts"
 import type { TurnCheckpoints } from "./checkpoints/turns.ts"
 import { CodeHostError, CodeHostStore, GitError, GitWorkspace, ThreadWorktrees, knownHostService, outsideWorkTree, parseBranchName, parseCodeHost, parseGitService, parseRemoteName, parseWorktreeId, type GitRemote } from "./git/index.ts"
+import { createPiMigrationPlan, PiResourceAdapter } from "./plugins/pi/index.ts"
 import { failedChecksWithCli, listTeamsWithCli, mergePullRequestWithCli, postReviewWithCli, pullRequestDiffWithCli, REVIEW_QUERY_MAX_CHARS, REVIEW_SEARCH_MAX, searchIssuesWithCli, searchPullRequestsWithCli, viewPullRequestWithCli, type ReviewComment, type ReviewTeam } from "./git/github-reviews.ts"
 import { GITHUB_CLI_MAX_ASSIGNEES, GITHUB_CLI_MAX_ISSUES, GITHUB_CLI_MAX_LABELS, GITHUB_CLI_MAX_PULL_REQUESTS, GitHubCliError, commentIssueWithCli, createIssueWithCli, createPullRequestWithCli, editIssueWithCli, issueWithCli, listAssigneesWithCli, listIssuesWithCli, listLabelsWithCli, runGitHubCli, gitHubCliLogin, listPullRequestsWithCli, pullRequestFromRest, pullRequestsForBranchWithCli, setIssueStateWithCli } from "./git/github-cli.ts"
 import { AccountError, ConnectionSettingsError, hasToolConnectionKey, toolConnectionAccount, toolConnectionHome, type ConnectionEntry, connectionDestination, connectionPresetId, detectShellConnections, findImportableConnections, redactAccount, parseAccountRecord, resolveConnection, type AccountAuthMode, type AccountRecord, type ResolvedConnection, type ToolConnection } from "./accounts/index.ts"
@@ -2137,6 +2138,24 @@ async function dispatch(
         allowTrusted: true,
         allowIsolated: true,
       }, optionalBoolean(params.approvalGranted) ?? false)
+    }
+    case "plugin.pi.discover": {
+      const source = requireString(params.source, "source")
+      try {
+        const bundle = await new PiResourceAdapter().discover(source)
+        return { bundle }
+      } catch (error) {
+        throw new ControlRpcError("CONTROL_INVALID_INPUT", 400, error instanceof Error ? error.message : "Could not inspect Pi package")
+      }
+    }
+    case "plugin.pi.migrate": {
+      const source = requireString(params.source, "source")
+      try {
+        const bundle = await new PiResourceAdapter().discover(source)
+        return { migration: createPiMigrationPlan(bundle) }
+      } catch (error) {
+        throw new ControlRpcError("CONTROL_INVALID_INPUT", 400, error instanceof Error ? error.message : "Could not plan Pi package migration")
+      }
     }
     default:
       throw new ControlRpcError("CONTROL_UNKNOWN_METHOD", 400, `unknown control method '${method}'`)
