@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process"
-import { open } from "node:fs/promises"
+import { open, realpath } from "node:fs/promises"
 import { homedir } from "node:os"
-import { isAbsolute, join } from "node:path"
+import { isAbsolute, join, relative, sep } from "node:path"
 import { discoverPiExtensions } from "./extensions.ts"
 import { PiResourceCompatibilityError } from "./errors.ts"
 
@@ -15,6 +15,7 @@ const MAX_REGISTRY_RESPONSE_BYTES = 1_000_000
 const MAX_REGISTRY_RESULTS = 50
 const MAX_SETTINGS_BYTES = 1_000_000
 const MAX_INSTALLED_PACKAGES = 256
+const MAX_PACKAGE_META_BYTES = 128 * 1024
 
 const SAFE_NPM_NAME = /^(?:@[a-z0-9][a-z0-9._-]{0,127}\/)?[a-z0-9][a-z0-9._-]{0,127}$/i
 const SAFE_NPM_VERSION = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$/
@@ -46,6 +47,8 @@ export interface PiRegistrySearchResult {
 export interface InstalledPiPackage {
   readonly source: string
   readonly scope: "project" | "user"
+  readonly version?: string
+  readonly description?: string
 }
 
 export interface PiRegistryInstallResult {
@@ -123,7 +126,81 @@ export async function listInstalledPiPackages(workspaceRoot: string): Promise<re
     merged.push(pkg)
     if (merged.length >= MAX_INSTALLED_PACKAGES) break
   }
-  return merged
+  return Promise.all(merged.map((pkg) => enrichInstalledPiPackage(workspaceRoot, pkg)))
+}
+
+async function enrichInstalledPiPackage(workspaceRoot: string, pkg: InstalledPiPackage): Promise<InstalledPiPackage> {
+  if (!pkg.source.startsWith("npm:")) return pkg
+  const raw = pkg.source.slice(4)
+  const match = raw.startsWith("@")
+    ? raw.match(/^(@[^/]+\/[^@]+)(?:@(.+))?$/)
+    : raw.match(/^([^@]+)(?:@(.+))?$/)
+  const pkgName = match?.[1]
+  if (pkgName === undefined || !SAFE_NPM_NAME.test(pkgName)) return pkg
+  const parts = pkgName.split("/")
+  const projectPiModules = join(workspaceRoot, ".pi", "npm", "node_modules")
+  const projectModules = join(workspaceRoot, "node_modules")
+  const userModules = join(homedir(), ".pi", "agent", "npm", "node_modules")
+  const candidates = pkg.scope === "project"
+    ? [projectPiModules, projectModules, userModules]
+    : [userModules, projectPiModules]
+  for (const root of candidates) {
+    const meta = await readLocalPackageMeta(join(root, ...parts, "package.json"), root)
+    if (meta === undefined) continue
+    return {
+      ...pkg,
+      ...(meta.version === undefined ? {} : { version: meta.version }),
+      ...(meta.description === undefined ? {} : { description: meta.description }),
+    }
+  }
+  return pkg
+}
+
+async function readLocalPackageMeta(filePath: string, allowedRoot: string): Promise<{ readonly version?: string; readonly description?: string } | undefined> {
+  let canonicalPath: string
+  try {
+    const [canonicalRoot, resolvedPath] = await Promise.all([realpath(allowedRoot), realpath(filePath)])
+    const relativePath = relative(canonicalRoot, resolvedPath)
+    if (relativePath === ".." || relativePath.startsWith(`..${sep}`) || isAbsolute(relativePath)) return undefined
+    canonicalPath = resolvedPath
+  } catch {
+    return undefined
+  }
+  let file
+  try {
+    file = await open(canonicalPath, "r")
+  } catch {
+    return undefined
+  }
+  let raw: string
+  try {
+    const buffer = Buffer.alloc(MAX_PACKAGE_META_BYTES + 1)
+    let bytesRead = 0
+    while (bytesRead < buffer.length) {
+      const result = await file.read(buffer, bytesRead, buffer.length - bytesRead, bytesRead)
+      if (result.bytesRead === 0) break
+      bytesRead += result.bytesRead
+    }
+    if (bytesRead > MAX_PACKAGE_META_BYTES) return undefined
+    raw = new TextDecoder("utf-8", { fatal: true }).decode(buffer.subarray(0, bytesRead))
+  } catch {
+    return undefined
+  } finally {
+    await file.close()
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw) as unknown
+  } catch {
+    return undefined
+  }
+  if (!isRecord(parsed)) return undefined
+  const version = boundedText(parsed.version, 64)
+  const description = displayText(parsed.description, 320)
+  return {
+    ...(version === undefined || !SAFE_NPM_VERSION.test(version) ? {} : { version }),
+    ...(description === undefined ? {} : { description }),
+  }
 }
 
 /** Search the public npm registry for packages tagged with the `pi-package` keyword. */
