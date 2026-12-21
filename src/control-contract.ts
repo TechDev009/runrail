@@ -91,6 +91,7 @@ export const RUNRAIL_CONTROL_CAPABILITIES = [
   "claude.sdk",
   "mcp",
   "nifra",
+  "fcg",
   "connection.import",
   "background",
   "browser",

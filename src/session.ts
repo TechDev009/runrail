@@ -3,6 +3,7 @@ import { homedir } from "node:os"
 import { join } from "node:path"
 import { isVendorMark, TurnCheckpoints, type TurnCheckpoint, type VendorMark } from "./checkpoints/turns.ts"
 import { nifraApplies, nifraMcpServer, verificationGateAvailable, type NifraUse } from "./nifra.ts"
+import { fcgApplies, fcgMcpServer, type FcgUse } from "./fcg.ts"
 import { OrcaPluginStore } from "./plugins/orca/index.ts"
 import { GitError } from "./git/errors.ts"
 import type {
@@ -177,6 +178,11 @@ export interface RunrailSessionOptions {
    * unless `RUNRAIL_NIFRA` says otherwise. `false` turns them all off; `true` turns them on anywhere.
    */
   readonly nifra?: boolean
+  /**
+   * Fast Code Graph (`fcg`) MCP server and default Code-Mode FCG/LSP handlers (see fcg.ts).
+   * Unset: on by default when `fcg` is installed, unless `RUNRAIL_FCG` says otherwise. `false` turns them off.
+   */
+  readonly fcg?: boolean
   readonly verify?: VerificationName
   readonly verificationCommand?: string
   readonly verificationTimeoutMs?: number
@@ -400,6 +406,7 @@ export interface RunrailRuntime {
   /** False when the default Nifra gate is not installed, so turns skip it instead of failing. */
   readonly verificationAvailable: boolean
   readonly nifra: NifraUse
+  readonly fcg: FcgUse
   readonly reviews: ReviewRelay
   /** Where a thread on Claude Code or Codex can start from a conversation that tool recorded itself. */
   readonly toolSessions?: ToolSessions
@@ -542,6 +549,7 @@ export class RunrailSession {
   readonly mcpPrompts?: readonly import("./mcp/bridge.ts").McpPromptCatalog[]
   private readonly mcp?: ConfiguredMcp
   private readonly nifra: NifraUse
+  private readonly fcg: FcgUse
   /** What this thread may use of the connectors, once its grants were applied. */
   readonly connectorTools: readonly GrantedConnectorTool[]
   readonly connectorRegistry?: ConnectorRegistry
@@ -606,6 +614,7 @@ export class RunrailSession {
       readonly mcpPrompts?: readonly import("./mcp/bridge.ts").McpPromptCatalog[]
       readonly mcp?: ConfiguredMcp
       readonly nifra?: NifraUse
+      readonly fcg?: FcgUse
       readonly connectors?: { readonly registry: ConnectorRegistry; readonly tools: readonly GrantedConnectorTool[]; readonly approvals?: ConnectorApprovals }
       readonly mcpRelay?: { readonly tools: readonly RelayedMcpTool[]; readonly approvals?: ConnectorApprovals }
       readonly backgroundCommands?: NativeBackgroundCommands
@@ -644,6 +653,7 @@ export class RunrailSession {
     this.mcpPrompts = controls.mcpPrompts
     this.mcp = controls.mcp
     this.nifra = controls.nifra ?? NO_NIFRA
+    this.fcg = controls.fcg ?? NO_FCG
     this.connectorTools = controls.connectors?.tools ?? []
     this.connectorRegistry = controls.connectors?.registry
     this.connectorApprovals = controls.connectors?.approvals
@@ -866,6 +876,11 @@ export class RunrailSession {
   /** What Nifra brings to this session, so a client can say so and offer to turn it off. */
   nifraUse(): NifraUse {
     return this.nifra
+  }
+
+  /** What Fast Code Graph (`fcg`) brings to this session, so a client can say so and offer to turn it off. */
+  fcgUse(): FcgUse {
+    return this.fcg
   }
 
   /**
@@ -1222,6 +1237,7 @@ export async function createRunrailSession(options: RunrailSessionOptions): Prom
     ...(runtime.mcpSignIns === undefined ? {} : { mcpSignIns: runtime.mcpSignIns }),
     ...(runtime.mcpVariables === undefined ? {} : { mcpVariables: runtime.mcpVariables }),
     nifra: runtime.nifra,
+    fcg: runtime.fcg,
     ...(runtime.piExtensions === undefined ? {} : { piExtensions: runtime.piExtensions }),
     ...(runtime.usage === undefined && options.budget?.maxDurationMs !== undefined ? { endsAt: startedAt + options.budget.maxDurationMs } : {}),
     reviews: runtime.reviews,
@@ -1410,7 +1426,12 @@ async function buildRunrailRuntime(options: RunrailSessionOptions, owned: (() =>
     ? behaviorServers
     : [...behaviorServers, ...installedServers, ...orcaServers]
   const nifraServer = options.backend === "native" ? nifraMcpServer(policy.root, options.nifra, baseServers) : undefined
-  const servers = nifraServer === undefined ? baseServers : [...baseServers, nifraServer]
+  const fcgServer = options.backend === "native" ? fcgMcpServer(policy.root, options.fcg, baseServers) : undefined
+  const extraFirstParty = [
+    ...(nifraServer === undefined ? [] : [nifraServer]),
+    ...(fcgServer === undefined ? [] : [fcgServer]),
+  ]
+  const servers = extraFirstParty.length === 0 ? baseServers : [...baseServers, ...extraFirstParty]
   // A server the role may not use is not started at all.
   const grantedServers = servers.length === 0 ? undefined : servers.map((server) => (grantOf(grants, mcpGrantKey(server.name)) === "off" ? { ...server, enabled: false } : server))
   const shouldConnectMcp = grantedServers !== undefined && grantedServers.some((server) => server.enabled) && (options.backend === "native" || options.backend === "codex" || options.backend === "claude-code" || options.backend === "pi" || isAcpRouteBackend(options.backend))
@@ -1430,7 +1451,7 @@ async function buildRunrailRuntime(options: RunrailSessionOptions, owned: (() =>
   if (piMcpRelay !== undefined) owned.push(() => piMcpRelay.remove())
   const backgroundCommands = options.backend === "native" ? new NativeBackgroundCommands({ root: policy.root, ...(options.onLive === undefined ? {} : { onLive: options.onLive }) }) : undefined
   if (backgroundCommands !== undefined) owned.push(() => backgroundCommands.close())
-  const defaultCodeMode = options.backend === "native" ? createDefaultCodeModeHandlers(policy.root) : undefined
+  const defaultCodeMode = options.backend === "native" && fcgApplies(options.fcg) ? createDefaultCodeModeHandlers(policy.root) : undefined
   if (defaultCodeMode !== undefined) owned.push(() => defaultCodeMode.close())
   const codeModeHandlers: CodeModeHostHandlers | undefined =
     defaultCodeMode === undefined && options.codeModeHandlers === undefined
@@ -1619,6 +1640,10 @@ async function buildRunrailRuntime(options: RunrailSessionOptions, owned: (() =>
       mcp: nifraServer !== undefined && configuredMcp.status.some((server) => server.name === "nifra" && server.state === "ready"),
       pi: options.backend === "pi" && piUsesNifra(createPiOptions(options)),
       check: verificationAvailable && options.backend !== "replay" && options.verificationCommand === undefined && process.env.RUNRAIL_NIFRA_COMMAND === undefined,
+    }),
+    fcg: Object.freeze({
+      mcp: fcgServer !== undefined && configuredMcp.status.some((server) => server.name === "fcg" && server.state === "ready"),
+      codeMode: defaultCodeMode !== undefined,
     }),
     reviews,
     ...(toolSessions === undefined ? {} : { toolSessions }),
@@ -2025,6 +2050,7 @@ class EvidenceOnlySessionStore implements SessionStore {
 }
 
 const NO_NIFRA: NifraUse = Object.freeze({ mcp: false, pi: false, check: false })
+const NO_FCG: FcgUse = Object.freeze({ mcp: false, codeMode: false })
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value)
