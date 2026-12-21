@@ -112,7 +112,7 @@ test("executable probes report cancellation and timeout as bounded states", asyn
   expect(cancelledResults[0]).toMatchObject({ status: "cancelled", code: "PROBE_CANCELLED" })
 
   const timedOut = await runPiExecutableProbes([
-    { id: "times-out", featureId: "rpc.events", command: process.execPath, args: [executablePath, "wait"], timeoutMs: 10 },
+    { id: "times-out", featureId: "rpc.events", command: process.execPath, args: [executablePath, "wait"], timeoutMs: 100 },
   ])
   expect(timedOut[0]).toMatchObject({ status: "failed", code: "PROBE_TIMEOUT" })
 })

@@ -1,5 +1,7 @@
 import { spawn } from "node:child_process"
-import { isAbsolute } from "node:path"
+import { open } from "node:fs/promises"
+import { homedir } from "node:os"
+import { isAbsolute, join } from "node:path"
 import { discoverPiExtensions } from "./extensions.ts"
 import { PiResourceCompatibilityError } from "./errors.ts"
 
@@ -11,6 +13,8 @@ const INSTALL_TIMEOUT_MS = 120_000
 const MAX_OUTPUT_CHARS = 32_000
 const MAX_REGISTRY_RESPONSE_BYTES = 1_000_000
 const MAX_REGISTRY_RESULTS = 50
+const MAX_SETTINGS_BYTES = 1_000_000
+const MAX_INSTALLED_PACKAGES = 256
 
 const SAFE_NPM_NAME = /^(?:@[a-z0-9][a-z0-9._-]{0,127}\/)?[a-z0-9][a-z0-9._-]{0,127}$/i
 const SAFE_NPM_VERSION = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$/
@@ -39,10 +43,87 @@ export interface PiRegistrySearchResult {
   readonly packages: readonly PiRegistryPackage[]
 }
 
+export interface InstalledPiPackage {
+  readonly source: string
+  readonly scope: "project" | "user"
+}
+
 export interface PiRegistryInstallResult {
   readonly source: string
   readonly output: string
   readonly discovered: readonly string[]
+  readonly installedPackages: readonly InstalledPiPackage[]
+}
+
+async function readPackagesFromSettings(filePath: string, scope: InstalledPiPackage["scope"]): Promise<InstalledPiPackage[]> {
+  let file
+  try {
+    file = await open(filePath, "r")
+  } catch (error) {
+    if (isRecord(error) && error.code === "ENOENT") return []
+    throw new PiResourceCompatibilityError("PI_RESOURCE_INVALID", "Pi package settings could not be read")
+  }
+
+  let raw: string
+  try {
+    const buffer = Buffer.alloc(MAX_SETTINGS_BYTES + 1)
+    let bytesRead = 0
+    while (bytesRead < buffer.length) {
+      const result = await file.read(buffer, bytesRead, buffer.length - bytesRead, bytesRead)
+      if (result.bytesRead === 0) break
+      bytesRead += result.bytesRead
+    }
+    if (bytesRead > MAX_SETTINGS_BYTES) {
+      throw new PiResourceCompatibilityError("PI_RESOURCE_LIMIT", "Pi package settings are too large")
+    }
+    try {
+      raw = new TextDecoder("utf-8", { fatal: true }).decode(buffer.subarray(0, bytesRead))
+    } catch {
+      return []
+    }
+  } finally {
+    await file.close()
+  }
+
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw) as unknown
+  } catch {
+    return []
+  }
+  if (!isRecord(parsed) || !Array.isArray(parsed.packages)) return []
+
+  const result: InstalledPiPackage[] = []
+  for (const entry of parsed.packages.slice(0, MAX_INSTALLED_PACKAGES)) {
+    const sourceValue = typeof entry === "string" ? entry : isRecord(entry) ? entry.source : undefined
+    if (typeof sourceValue !== "string") continue
+    try {
+      result.push({ source: normalizePiPackageSource(sourceValue), scope })
+    } catch (error) {
+      if (!(error instanceof PiResourceCompatibilityError)) throw error
+    }
+  }
+  return result
+}
+
+/** List Pi packages configured in `.pi/settings.json` (project) and `~/.pi/agent/settings.json` (user). */
+export async function listInstalledPiPackages(workspaceRoot: string): Promise<readonly InstalledPiPackage[]> {
+  if (typeof workspaceRoot !== "string" || !isAbsolute(workspaceRoot) || workspaceRoot.includes("\0")) {
+    throw new PiResourceCompatibilityError("PI_RESOURCE_INVALID", "workspace root is invalid")
+  }
+  const [projectPackages, userPackages] = await Promise.all([
+    readPackagesFromSettings(join(workspaceRoot, ".pi", "settings.json"), "project"),
+    readPackagesFromSettings(join(homedir(), ".pi", "agent", "settings.json"), "user"),
+  ])
+  const seen = new Set<string>()
+  const merged: InstalledPiPackage[] = []
+  for (const pkg of [...projectPackages, ...userPackages]) {
+    if (seen.has(pkg.source)) continue
+    seen.add(pkg.source)
+    merged.push(pkg)
+    if (merged.length >= MAX_INSTALLED_PACKAGES) break
+  }
+  return merged
 }
 
 /** Search the public npm registry for packages tagged with the `pi-package` keyword. */
@@ -236,8 +317,11 @@ export async function installPiPackage(options: {
   }
   const source = normalizePiPackageSource(options.source)
   const output = await runPiInstall(options.workspaceRoot, source)
-  const discovered = await discoverPiExtensions(options.workspaceRoot)
-  return { source, output, discovered }
+  const [discovered, installedPackages] = await Promise.all([
+    discoverPiExtensions(options.workspaceRoot),
+    listInstalledPiPackages(options.workspaceRoot),
+  ])
+  return { source, output, discovered, installedPackages }
 }
 
 /** Install into project settings so the selected desktop project owns the package. */

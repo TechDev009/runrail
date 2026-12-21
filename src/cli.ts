@@ -986,7 +986,15 @@ export async function runRunrail(options: RunrailRunOptions): Promise<RunrailRun
     for await (const event of session.prompt(options.task ?? "Complete the bounded coding task.", options.signal)) {
       options.onEvent?.(event)
       projectEvent(event, add)
-      if (event.type === "repair.required") observedRepairEvents += 1
+      if (event.type === "repair.required") {
+        observedRepairEvents += 1
+        // Native host events intentionally omit raw verification reports. Preserve the timeout
+        // terminal state from the bounded repair reason instead of asking the model to retry it.
+        if (verificationTimedOutReason(event.task.reason)) {
+          timedOut = true
+          break
+        }
+      }
       if (event.type === "session.failed") {
         streamError = event.error
         break
@@ -1137,6 +1145,10 @@ function verificationStatus(report: unknown): number | null {
 
 function verificationTimedOut(report: unknown): boolean {
   return isRecord(report) && typeof report.error === "string" && report.error.includes("timed out")
+}
+
+function verificationTimedOutReason(reason: string): boolean {
+  return /\btimed out(?: after \d+ms)?\b/i.test(reason)
 }
 
 function failureFingerprint(

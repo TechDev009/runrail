@@ -12,7 +12,7 @@ All notable changes to Runrail will be documented here.
 - Pin the public `@nifrajs/*` packages and Nifra starter to 5.20.0, and update
   the Pi compatibility target to 1.10.0.
 - Add read-only Pi package migration plans and a bounded Pi extension host status
-  RPC for desktop clients.
+  RPC for desktop clients, including configured project and user Pi packages.
 - Add bounded public npm package search and explicit project-local Pi CLI package
   installation through the native control RPC.
 - Update session, CLI, and Codex app-server bridge integration.

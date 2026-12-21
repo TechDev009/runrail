@@ -28,7 +28,9 @@ if (mode === "huge") {
 }
 
 if (mode === "wait") {
-  await new Promise(() => undefined)
+  await new Promise<void>(() => {
+    setTimeout(() => {}, 60_000)
+  })
 }
 
 process.exit(2)

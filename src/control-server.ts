@@ -72,7 +72,7 @@ import type { TurnCheckpoints } from "./checkpoints/turns.ts"
 import { CodeHostError, CodeHostStore, GitError, GitWorkspace, ThreadWorktrees, knownHostService, outsideWorkTree, parseBranchName, parseCodeHost, parseGitService, parseRemoteName, parseWorktreeId, type GitRemote } from "./git/index.ts"
 import { createPiMigrationPlan, PiResourceAdapter } from "./plugins/pi/index.ts"
 import { discoverPiExtensions } from "./plugins/pi/extensions.ts"
-import { installPiPackage, searchPiRegistry } from "./plugins/pi/registry.ts"
+import { installPiPackage, listInstalledPiPackages, searchPiRegistry } from "./plugins/pi/registry.ts"
 import { failedChecksWithCli, listTeamsWithCli, mergePullRequestWithCli, postReviewWithCli, pullRequestDiffWithCli, REVIEW_QUERY_MAX_CHARS, REVIEW_SEARCH_MAX, searchIssuesWithCli, searchPullRequestsWithCli, viewPullRequestWithCli, type ReviewComment, type ReviewTeam } from "./git/github-reviews.ts"
 import { GITHUB_CLI_MAX_ASSIGNEES, GITHUB_CLI_MAX_ISSUES, GITHUB_CLI_MAX_LABELS, GITHUB_CLI_MAX_PULL_REQUESTS, GitHubCliError, commentIssueWithCli, createIssueWithCli, createPullRequestWithCli, editIssueWithCli, issueWithCli, listAssigneesWithCli, listIssuesWithCli, listLabelsWithCli, runGitHubCli, gitHubCliLogin, listPullRequestsWithCli, pullRequestFromRest, pullRequestsForBranchWithCli, setIssueStateWithCli } from "./git/github-cli.ts"
 import { AccountError, ConnectionSettingsError, hasToolConnectionKey, toolConnectionAccount, toolConnectionHome, type ConnectionEntry, connectionDestination, connectionPresetId, detectShellConnections, findImportableConnections, redactAccount, parseAccountRecord, resolveConnection, type AccountAuthMode, type AccountRecord, type ResolvedConnection, type ToolConnection } from "./accounts/index.ts"
@@ -2160,7 +2160,8 @@ async function dispatch(
       }
     }
     case "plugin.pi.registry.search": {
-      const query = optionalString(params.query)
+      const rawQuery = typeof params.query === "string" ? params.query.trim() : undefined
+      const query = rawQuery !== undefined && rawQuery.length > 0 ? rawQuery : undefined
       const size = parseOptionalBound(params.size, 1, 50, "size")
       const from = parseOptionalBound(params.from, 0, 10_000, "from")
       try {
@@ -2191,10 +2192,13 @@ async function dispatch(
       }
     }
     case "plugin.pi.status": {
-      const discovered = await discoverPiExtensions(controller.session.policy.root)
+      const [discovered, installedPackages] = await Promise.all([
+        discoverPiExtensions(controller.session.policy.root),
+        listInstalledPiPackages(controller.session.policy.root),
+      ])
       const host = controller.session.piExtensions
       if (host === undefined) {
-        return { available: false, discovered, extensions: [], commands: [], shortcuts: [], tools: [], providers: [], renderers: [], uiContributions: 0, entriesCount: 0 }
+        return { available: false, discovered, installedPackages, extensions: [], commands: [], shortcuts: [], tools: [], providers: [], renderers: [], uiContributions: 0, entriesCount: 0 }
       }
       const snapshot = host.snapshot()
       const ui = host.uiSnapshot()
@@ -2202,6 +2206,7 @@ async function dispatch(
         available: true,
         revision: host.currentRevision,
         discovered,
+        installedPackages,
         extensions: host.extensions.map((extension) => ({ id: extension.id, path: extension.path, active: extension.active })),
         commands: snapshot.commands.map((command) => ({ name: command.name })),
         shortcuts: host.hotkeyRegistry.list().map((binding) => ({ key: binding.key })),
