@@ -93,6 +93,7 @@ export async function searchMcpRegistry(options: SearchMcpRegistryOptions = {}):
 
   const url = new URL(registryUrl)
   if (query.length > 0) url.searchParams.set("search", query)
+  url.searchParams.set("version", "latest")
   url.searchParams.set("limit", String(Math.min(size + from, MAX_SEARCH_RESULTS)))
 
   const controller = new AbortController()
@@ -126,17 +127,19 @@ export async function searchMcpRegistry(options: SearchMcpRegistryOptions = {}):
   }
 
   const rawEntries = extractServerEntries(payload)
-  const normalized: McpRegistryServer[] = []
-  const seen = new Set<string>()
+  const latestByName = new Map<string, { readonly entry: McpRegistryServer; readonly isLatest: boolean }>()
   for (const raw of rawEntries) {
     const entry = normalizeRegistryEntry(raw)
     if (entry === undefined) continue
     if (query.length > 0 && !matchesQuery(entry, query)) continue
-    const dedupeKey = `${entry.id}@${entry.version ?? ""}`
-    if (seen.has(dedupeKey)) continue
-    seen.add(dedupeKey)
-    normalized.push(entry)
+    const isLatest = extractIsLatest(raw)
+    const key = entry.name.toLowerCase()
+    const current = latestByName.get(key)
+    if (current === undefined || shouldReplaceVersion(current, { entry, isLatest })) {
+      latestByName.set(key, { entry, isLatest })
+    }
   }
+  const normalized = [...latestByName.values()].map((item) => item.entry)
 
   const page = normalized.slice(from, from + size)
   return Object.freeze({
@@ -144,6 +147,45 @@ export async function searchMcpRegistry(options: SearchMcpRegistryOptions = {}):
     registryUrl,
     servers: Object.freeze(page),
   })
+}
+
+function extractIsLatest(raw: unknown): boolean {
+  if (!isRecord(raw) || !isRecord(raw._meta)) return false
+  const official = raw._meta["io.modelcontextprotocol.registry/official"]
+  return isRecord(official) && official.isLatest === true
+}
+
+function parseSemverParts(version: string | undefined): readonly number[] | undefined {
+  if (version === undefined) return undefined
+  const core = version.trim().replace(/^v/i, "").split("-", 1)[0] ?? ""
+  const match = /^(\d+)(?:\.(\d+))?(?:\.(\d+))?$/.exec(core)
+  if (match === null) return undefined
+  return [Number(match[1]), Number(match[2] ?? 0), Number(match[3] ?? 0)]
+}
+
+function isNewerVersion(candidate: string | undefined, current: string | undefined): boolean {
+  if (candidate === undefined) return false
+  if (current === undefined) return true
+  const a = parseSemverParts(candidate)
+  const b = parseSemverParts(current)
+  if (a !== undefined && b !== undefined) {
+    for (let i = 0; i < 3; i += 1) {
+      if (a[i]! !== b[i]!) return a[i]! > b[i]!
+    }
+    const aPre = candidate.includes("-")
+    const bPre = current.includes("-")
+    if (aPre !== bPre) return !aPre
+    return false
+  }
+  return candidate.localeCompare(current, undefined, { numeric: true, sensitivity: "base" }) > 0
+}
+
+function shouldReplaceVersion(
+  current: { readonly entry: McpRegistryServer; readonly isLatest: boolean },
+  candidate: { readonly entry: McpRegistryServer; readonly isLatest: boolean },
+): boolean {
+  if (candidate.isLatest !== current.isLatest) return candidate.isLatest
+  return isNewerVersion(candidate.entry.version, current.entry.version)
 }
 
 function extractServerEntries(payload: unknown): readonly unknown[] {

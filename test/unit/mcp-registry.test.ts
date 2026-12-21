@@ -86,6 +86,70 @@ describe("MCP Registry", () => {
     expect(result.servers[1]?.envVars).toEqual(["API_TOKEN"])
   })
 
+  test("requests version=latest and keeps only the latest version per server", async () => {
+    let requestedUrl = ""
+    const mockFetch = async (input: string | URL | Request) => {
+      requestedUrl = String(input)
+      return new Response(
+        JSON.stringify({
+          servers: [
+            {
+              server: {
+                name: "io.github.example/my-mcp",
+                description: "Older release",
+                version: "1.2.0",
+                remotes: [{ url: "https://example.com/mcp" }],
+              },
+              _meta: { "io.modelcontextprotocol.registry/official": { isLatest: false } },
+            },
+            {
+              server: {
+                name: "io.github.example/my-mcp",
+                description: "Latest release",
+                version: "1.10.0",
+                remotes: [{ url: "https://example.com/mcp" }],
+              },
+              _meta: { "io.modelcontextprotocol.registry/official": { isLatest: true } },
+            },
+            {
+              server: {
+                name: "io.github.example/my-mcp",
+                description: "Another older release",
+                version: "1.9.0",
+                remotes: [{ url: "https://example.com/mcp" }],
+              },
+            },
+            {
+              server: {
+                name: "io.github.example/no-meta-mcp",
+                description: "Unmarked older",
+                version: "0.9.0",
+                remotes: [{ url: "https://example.com/other" }],
+              },
+            },
+            {
+              server: {
+                name: "io.github.example/no-meta-mcp",
+                description: "Unmarked newer",
+                version: "0.10.0",
+                remotes: [{ url: "https://example.com/other" }],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      )
+    }
+
+    const result = await searchMcpRegistry({ query: "mcp", fetchImpl: mockFetch as unknown as typeof fetch })
+    expect(new URL(requestedUrl).searchParams.get("version")).toBe("latest")
+    expect(result.total).toBe(2)
+    expect(result.servers.map((s) => `${s.name}@${s.version}`)).toEqual([
+      "io.github.example/my-mcp@1.10.0",
+      "io.github.example/no-meta-mcp@0.10.0",
+    ])
+  })
+
   test("installs, lists, and uninstalls servers while requiring approvalGranted", async () => {
     const workspaceRoot = await makeTempDir("runrail-mcp-ws-")
     const userConfigPath = join(await makeTempDir("runrail-mcp-user-"), "mcp.json")
