@@ -54,6 +54,7 @@ export interface RunrailPluginManifest {
   readonly approval: PluginApprovalPolicy
   readonly integrity: PluginIntegrity
   readonly contributes: readonly PluginContributionKind[]
+  readonly icon?: string
   readonly configuration?: PluginJsonSchema
   readonly enabled: boolean
 }
@@ -110,6 +111,7 @@ export function parsePluginManifest(value: unknown): RunrailPluginManifest {
     ["tools", "commands", "prompts", "skills", "themes", "ui", "providers", "verification", "workflows", "subagents", "actions", "hooks", "native-ui"],
     "contributes",
   )
+  const icon = value.icon === undefined ? undefined : parseManifestIcon(value.icon)
   const configuration = value.configuration === undefined ? undefined : parseSchema(value.configuration, 0)
   const enabled = value.enabled === undefined ? true : value.enabled
   if (typeof enabled !== "boolean") invalid("enabled is invalid")
@@ -125,9 +127,28 @@ export function parsePluginManifest(value: unknown): RunrailPluginManifest {
     approval: Object.freeze({ required: value.approval.required, capabilities: approvalCapabilities }),
     integrity: Object.freeze({ algorithm: "sha256", digest: value.integrity.digest }),
     contributes,
+    ...(icon === undefined ? {} : { icon }),
     ...(configuration === undefined ? {} : { configuration }),
     enabled,
   })
+}
+
+function parseManifestIcon(value: unknown): string {
+  const icon = boundedString(value, 1, 2_048, "icon")
+  if (/[\0\r\n]/.test(icon)) invalid("icon is invalid")
+  if (icon.startsWith("https://")) {
+    let url: URL
+    try {
+      url = new URL(icon)
+    } catch {
+      invalid("icon URL is invalid")
+    }
+    if (url.protocol !== "https:" || url.username.length > 0 || url.password.length > 0) invalid("icon URL is invalid")
+    return url.toString()
+  }
+  if (icon.startsWith("/") || icon.includes("\\") || icon.split("/").includes(".."))
+    invalid("icon must be an https URL or safe relative path")
+  return icon
 }
 
 export function parsePluginManifestJson(text: string): RunrailPluginManifest {

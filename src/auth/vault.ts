@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto"
 import { existsSync } from "node:fs"
 import { mkdir, rename, unlink, writeFile } from "node:fs/promises"
-import { join } from "node:path"
+import { isAbsolute, join } from "node:path"
 import { readRegularFile } from "../files/read-regular-file.ts"
 
 export const MAX_CREDENTIAL_SECRET_BYTES = 16 * 1024
@@ -101,7 +101,7 @@ export class FileCredentialVault implements CredentialVault {
   private readonly root: string
 
   constructor(options: { readonly root: string }) {
-    if (typeof options.root !== "string" || options.root.length === 0 || options.root.length > 4_096 || !options.root.startsWith("/")) throw new VaultError("VAULT_INVALID", "vault root is invalid")
+    if (typeof options.root !== "string" || options.root.length === 0 || options.root.length > 4_096 || !isAbsolute(options.root)) throw new VaultError("VAULT_INVALID", "vault root is invalid")
     this.root = options.root
   }
 

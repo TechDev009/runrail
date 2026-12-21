@@ -3,6 +3,7 @@ import { homedir } from "node:os"
 import { join } from "node:path"
 import { isVendorMark, TurnCheckpoints, type TurnCheckpoint, type VendorMark } from "./checkpoints/turns.ts"
 import { nifraApplies, nifraMcpServer, verificationGateAvailable, type NifraUse } from "./nifra.ts"
+import { OrcaPluginStore } from "./plugins/orca/index.ts"
 import { GitError } from "./git/errors.ts"
 import type {
   AgentBackend,
@@ -133,6 +134,8 @@ import { timed } from "./startup-timings.ts"
 
 export interface RunrailSessionOptions {
   readonly cwd: string
+  /** User-scoped Orca plugins store root (defaults to `~/.runrail/orca-plugins`). */
+  readonly orcaPluginsUserDir?: string
   /**
    * The project's related folders: absolute paths the agent may read and edit
    * beside `cwd`. Runrail's own loop, Claude Code and Codex take them; other routes refuse them.
@@ -1371,13 +1374,30 @@ async function buildRunrailRuntime(options: RunrailSessionOptions, owned: (() =>
       // while this nested call avoids asking twice after the host approved it.
       ...(connectorToolOptions?.approve === undefined ? { approve: () => true } : {}),
     })
-  // The behavior file's servers, and Nifra's in a Nifra project, serve Runrail's own loop; a coding
-  // tool keeps its own MCP settings.
+  // The behavior file's servers, enabled Orca plugin MCP servers, and Nifra's in a Nifra project
+  // serve Runrail's own loop; a coding tool keeps its own MCP settings.
   const grants = behavior?.integrations
-  const nifraServer = options.backend === "native" ? nifraMcpServer(policy.root, options.nifra, behavior?.mcpServers ?? []) : undefined
-  const servers = nifraServer === undefined ? behavior?.mcpServers : [...(behavior?.mcpServers ?? []), nifraServer]
+  const behaviorServers = behavior?.mcpServers ?? []
+  // A damaged optional Orca store disables its integrations without blocking the workspace session.
+  const orcaStatus = options.readOnly === true
+    ? undefined
+    : await new OrcaPluginStore({
+      workspaceRoot: policy.root,
+      ...(options.orcaPluginsUserDir === undefined ? {} : { userRoot: options.orcaPluginsUserDir }),
+    }).status().catch(() => undefined)
+  const existingServerNames = new Set(behaviorServers.map((server) => server.name))
+  const orcaServers = (orcaStatus?.mcpServers ?? [])
+    .map((entry) => entry.server)
+    .filter((server) => {
+      if (existingServerNames.has(server.name)) return false
+      existingServerNames.add(server.name)
+      return true
+    })
+  const baseServers = orcaServers.length === 0 ? behaviorServers : [...behaviorServers, ...orcaServers]
+  const nifraServer = options.backend === "native" ? nifraMcpServer(policy.root, options.nifra, baseServers) : undefined
+  const servers = nifraServer === undefined ? baseServers : [...baseServers, nifraServer]
   // A server the role may not use is not started at all.
-  const grantedServers = servers?.map((server) => (grantOf(grants, mcpGrantKey(server.name)) === "off" ? { ...server, enabled: false } : server))
+  const grantedServers = servers.length === 0 ? undefined : servers.map((server) => (grantOf(grants, mcpGrantKey(server.name)) === "off" ? { ...server, enabled: false } : server))
   const shouldConnectMcp = grantedServers !== undefined && grantedServers.some((server) => server.enabled) && (options.backend === "native" || options.backend === "codex" || options.backend === "claude-code" || options.backend === "pi" || isAcpRouteBackend(options.backend))
   const configuredMcp = shouldConnectMcp ? grantConfiguredMcp(await connectConfiguredMcp(grantedServers, policy.root, undefined, undefined, process.env, options.mcpSignIns, options.mcpVariables), grants) : NO_CONFIGURED_MCP
   owned.push(() => configuredMcp.close())
@@ -1560,7 +1580,7 @@ async function buildRunrailRuntime(options: RunrailSessionOptions, owned: (() =>
     ...(defaultCodeMode === undefined ? {} : { codeModeClose: defaultCodeMode.close }),
     ...(piConnectors === undefined ? {} : { piConnectors }),
     ...(piMcpRelay === undefined ? {} : { piMcpRelay }),
-    ...(behavior === undefined || behavior.mcpServers.length === 0 ? {} : { mcpServers: behavior.mcpServers }),
+    ...(baseServers.length === 0 ? {} : { mcpServers: baseServers }),
     ...(options.mcpSignIns === undefined ? {} : { mcpSignIns: options.mcpSignIns }),
     ...(options.mcpVariables === undefined ? {} : { mcpVariables: options.mcpVariables }),
     ...(nativeModel?.catalog === undefined ? {} : { modelCatalog: nativeModel.catalog }),

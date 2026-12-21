@@ -16,6 +16,9 @@ All notable changes to Runrail will be documented here.
 - Add bounded public npm package search and explicit project-local Pi CLI package
   installation plus approved project- and user-scoped removal through the
   native control RPC.
+- Add Orca plugin catalogs, hash-verified approved installs, bounded plugin state,
+  themes and syntaxes, terminal-only harness contributions, and a capability-gated
+  host bridge for storage, settings, workspace reads, and sandboxed panels.
 - Update session, CLI, and Codex app-server bridge integration.
 
 ## [0.6.0] - 2026-12-19

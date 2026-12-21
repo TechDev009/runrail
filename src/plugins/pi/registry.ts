@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process"
-import { open, realpath } from "node:fs/promises"
+import { lstat, open, realpath } from "node:fs/promises"
 import { homedir } from "node:os"
-import { isAbsolute, join, relative, sep } from "node:path"
+import { dirname, extname, isAbsolute, join, relative, sep } from "node:path"
 import { discoverPiExtensions } from "./extensions.ts"
 import { PiResourceCompatibilityError } from "./errors.ts"
 
@@ -16,6 +16,18 @@ const MAX_REGISTRY_RESULTS = 50
 const MAX_SETTINGS_BYTES = 1_000_000
 const MAX_INSTALLED_PACKAGES = 256
 const MAX_PACKAGE_META_BYTES = 128 * 1024
+const MAX_PACKAGE_EXTENSIONS = 32
+const MAX_ICON_BYTES = 64 * 1024
+const EXTENSION_FILE_PATTERN = /\.(?:ts|tsx|js|jsx|mjs|cjs)$/
+const INDEX_FILENAMES = ["index.ts", "index.tsx", "index.js", "index.jsx", "index.mjs", "index.cjs"] as const
+const ICON_MIME_TYPES: Readonly<Record<string, string>> = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".gif": "image/gif",
+  ".svg": "image/svg+xml",
+}
 
 const SAFE_NPM_NAME = /^(?:@[a-z0-9][a-z0-9._-]{0,127}\/)?[a-z0-9][a-z0-9._-]{0,127}$/i
 const SAFE_NPM_VERSION = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$/
@@ -49,6 +61,8 @@ export interface InstalledPiPackage {
   readonly scope: "project" | "user"
   readonly version?: string
   readonly description?: string
+  readonly icon?: string
+  readonly extensionPaths?: readonly string[]
 }
 
 export interface PiRegistryInstallResult {
@@ -151,12 +165,14 @@ async function enrichInstalledPiPackage(workspaceRoot: string, pkg: InstalledPiP
       ...pkg,
       ...(meta.version === undefined ? {} : { version: meta.version }),
       ...(meta.description === undefined ? {} : { description: meta.description }),
+      ...(meta.icon === undefined ? {} : { icon: meta.icon }),
+      ...(meta.extensionPaths === undefined || meta.extensionPaths.length === 0 ? {} : { extensionPaths: meta.extensionPaths }),
     }
   }
   return pkg
 }
 
-async function readLocalPackageMeta(filePath: string, allowedRoot: string): Promise<{ readonly version?: string; readonly description?: string } | undefined> {
+async function readLocalPackageMeta(filePath: string, allowedRoot: string): Promise<{ readonly version?: string; readonly description?: string; readonly icon?: string; readonly extensionPaths?: readonly string[] } | undefined> {
   let canonicalPath: string
   try {
     const [canonicalRoot, resolvedPath] = await Promise.all([realpath(allowedRoot), realpath(filePath)])
@@ -197,9 +213,122 @@ async function readLocalPackageMeta(filePath: string, allowedRoot: string): Prom
   if (!isRecord(parsed)) return undefined
   const version = boundedText(parsed.version, 64)
   const description = displayText(parsed.description, 320)
+  const rawIcon = typeof parsed.icon === "string"
+    ? parsed.icon
+    : isRecord(parsed.pi) && typeof parsed.pi.icon === "string"
+      ? parsed.pi.icon
+      : undefined
+  const packageDir = dirname(canonicalPath)
+  const icon = rawIcon === undefined ? undefined : await resolvePackageIcon(rawIcon, packageDir)
+  const extensionPaths = await resolvePackageEntrypoints(parsed, packageDir)
   return {
     ...(version === undefined || !SAFE_NPM_VERSION.test(version) ? {} : { version }),
     ...(description === undefined ? {} : { description }),
+    ...(icon === undefined ? {} : { icon }),
+    ...(extensionPaths.length === 0 ? {} : { extensionPaths }),
+  }
+}
+
+async function resolvePackageEntrypoints(parsed: Record<string, unknown>, packageDir: string): Promise<readonly string[]> {
+  let canonicalRoot: string
+  try {
+    canonicalRoot = await realpath(packageDir)
+  } catch {
+    return []
+  }
+  const resolveCandidate = async (raw: string): Promise<string | undefined> => {
+    const trimmed = raw.trim()
+    if (trimmed.length === 0 || trimmed.length > 512 || /[\0\r\n]/.test(trimmed)) return undefined
+    if (isAbsolute(trimmed) || trimmed.includes("\\") || trimmed.split("/").includes("..")) return undefined
+    let resolvedPath: string
+    try {
+      resolvedPath = await realpath(join(canonicalRoot, trimmed))
+    } catch {
+      return undefined
+    }
+    const relativePath = relative(canonicalRoot, resolvedPath)
+    if (relativePath === ".." || relativePath.startsWith(`..${sep}`) || isAbsolute(relativePath)) return undefined
+    let info
+    try {
+      info = await lstat(resolvedPath)
+    } catch {
+      return undefined
+    }
+    if (info.isFile()) {
+      return EXTENSION_FILE_PATTERN.test(resolvedPath) ? resolvedPath : undefined
+    }
+    if (info.isDirectory()) {
+      for (const indexName of INDEX_FILENAMES) {
+        try {
+          const indexResolved = await realpath(join(resolvedPath, indexName))
+          const indexRel = relative(canonicalRoot, indexResolved)
+          if (indexRel === ".." || indexRel.startsWith(`..${sep}`) || isAbsolute(indexRel)) continue
+          const indexInfo = await lstat(indexResolved)
+          if (indexInfo.isFile()) return indexResolved
+        } catch {
+          // Try next index filename.
+        }
+      }
+    }
+    return undefined
+  }
+
+  const seen = new Set<string>()
+  const resolved: string[] = []
+  const declared = isRecord(parsed.pi) && Array.isArray(parsed.pi.extensions) ? parsed.pi.extensions : undefined
+  if (declared !== undefined) {
+    for (const entry of declared.slice(0, MAX_PACKAGE_EXTENSIONS)) {
+      if (typeof entry !== "string") continue
+      const match = await resolveCandidate(entry)
+      if (match === undefined || seen.has(match)) continue
+      seen.add(match)
+      resolved.push(match)
+    }
+    if (resolved.length > 0) return resolved
+  }
+  if (typeof parsed.main === "string") {
+    const mainMatch = await resolveCandidate(parsed.main)
+    if (mainMatch !== undefined) return [mainMatch]
+  }
+  return []
+}
+
+async function resolvePackageIcon(raw: string, packageDir: string): Promise<string | undefined> {
+  const trimmed = raw.trim()
+  if (trimmed.length === 0 || trimmed.length > 2_048 || /[\0\r\n]/.test(trimmed)) return undefined
+  if (trimmed.startsWith("https://")) return httpsUrl(trimmed)
+  if (isAbsolute(trimmed) || trimmed.includes("\\") || trimmed.split("/").includes("..")) return undefined
+  const mime = ICON_MIME_TYPES[extname(trimmed).toLowerCase()]
+  if (mime === undefined) return undefined
+  let canonicalIcon: string
+  try {
+    const [canonicalRoot, resolvedPath] = await Promise.all([realpath(packageDir), realpath(join(packageDir, trimmed))])
+    const relativePath = relative(canonicalRoot, resolvedPath)
+    if (relativePath === ".." || relativePath.startsWith(`..${sep}`) || isAbsolute(relativePath)) return undefined
+    canonicalIcon = resolvedPath
+  } catch {
+    return undefined
+  }
+  let file
+  try {
+    file = await open(canonicalIcon, "r")
+  } catch {
+    return undefined
+  }
+  try {
+    const buffer = Buffer.alloc(MAX_ICON_BYTES + 1)
+    let bytesRead = 0
+    while (bytesRead < buffer.length) {
+      const result = await file.read(buffer, bytesRead, buffer.length - bytesRead, bytesRead)
+      if (result.bytesRead === 0) break
+      bytesRead += result.bytesRead
+    }
+    if (bytesRead === 0 || bytesRead > MAX_ICON_BYTES) return undefined
+    return `data:${mime};base64,${buffer.subarray(0, bytesRead).toString("base64")}`
+  } catch {
+    return undefined
+  } finally {
+    await file.close()
   }
 }
 

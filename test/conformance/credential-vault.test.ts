@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { chmod, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from "node:fs/promises"
-import { join } from "node:path"
+import { join, resolve } from "node:path"
 import { FileAccountStore, type AccountRecord } from "../../src/accounts/index.ts"
 import {
   FileCredentialVault,
@@ -71,6 +71,11 @@ describe("stored credential shape", () => {
 })
 
 describe("credential vaults", () => {
+  test("file vault accepts native absolute paths and rejects relative roots", () => {
+    expect(() => new FileCredentialVault({ root: resolve("runrail-vault-test") })).not.toThrow()
+    expect(() => new FileCredentialVault({ root: "relative-vault" })).toThrow(VaultError)
+  })
+
   const cases: readonly { readonly name: string; readonly open: () => Promise<{ readonly vault: CredentialVault; readonly close: () => Promise<void> }> }[] = [
     { name: "memory", open: async () => ({ vault: new MemoryCredentialVault(), close: async () => {} }) },
     {

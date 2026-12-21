@@ -73,6 +73,7 @@ import { CodeHostError, CodeHostStore, GitError, GitWorkspace, ThreadWorktrees, 
 import { createPiMigrationPlan, PiResourceAdapter } from "./plugins/pi/index.ts"
 import { discoverPiExtensions } from "./plugins/pi/extensions.ts"
 import { installPiPackage, listInstalledPiPackages, searchPiRegistry, uninstallPiPackage } from "./plugins/pi/registry.ts"
+import { OrcaPluginError, OrcaPluginStore, addOrcaCatalog, dispatchOrcaHostCall, listOrcaCatalogs, removeOrcaCatalog, searchOrcaCatalogs } from "./plugins/orca/index.ts"
 import { failedChecksWithCli, listTeamsWithCli, mergePullRequestWithCli, postReviewWithCli, pullRequestDiffWithCli, REVIEW_QUERY_MAX_CHARS, REVIEW_SEARCH_MAX, searchIssuesWithCli, searchPullRequestsWithCli, viewPullRequestWithCli, type ReviewComment, type ReviewTeam } from "./git/github-reviews.ts"
 import { GITHUB_CLI_MAX_ASSIGNEES, GITHUB_CLI_MAX_ISSUES, GITHUB_CLI_MAX_LABELS, GITHUB_CLI_MAX_PULL_REQUESTS, GitHubCliError, commentIssueWithCli, createIssueWithCli, createPullRequestWithCli, editIssueWithCli, issueWithCli, listAssigneesWithCli, listIssuesWithCli, listLabelsWithCli, runGitHubCli, gitHubCliLogin, listPullRequestsWithCli, pullRequestFromRest, pullRequestsForBranchWithCli, setIssueStateWithCli } from "./git/github-cli.ts"
 import { AccountError, ConnectionSettingsError, hasToolConnectionKey, toolConnectionAccount, toolConnectionHome, type ConnectionEntry, connectionDestination, connectionPresetId, detectShellConnections, findImportableConnections, redactAccount, parseAccountRecord, resolveConnection, type AccountAuthMode, type AccountRecord, type ResolvedConnection, type ToolConnection } from "./accounts/index.ts"
@@ -224,6 +225,12 @@ export interface RunrailControlRpcServerOptions extends RunrailSessionOptions {
   readonly connectorTools?: { readonly mcpCommand?: readonly string[] }
   /** `mcpCommand` starts this program again as `mcp-relay`, the route non-native backends take to configured MCP servers. */
   readonly mcpRelayTools?: { readonly mcpCommand?: readonly string[] }
+  /** User-scoped Orca plugins store root (defaults to `~/.runrail/orca-plugins`). */
+  readonly orcaPluginsUserDir?: string
+  /** Custom Orca catalogs config file (defaults to `~/.runrail/orca-catalogs.json`). */
+  readonly orcaCatalogsFile?: string
+  /** Custom fetch implementation for Orca catalog searches (for tests). */
+  readonly orcaCatalogFetch?: typeof fetch
 }
 export interface RunrailControlRpcServerHandle {
   readonly controller: RunrailSessionController
@@ -287,6 +294,7 @@ interface ControlServices {
   readonly usage: { readonly reader: UsageReader; readonly cwd: string }
   /** Made on the first `push.*` call: an engine that never pushes never makes a key. */
   readonly push: { readonly dir: string; readonly fetch?: typeof fetch; vapid?: Promise<Vapid> }
+  readonly orca: { readonly store: OrcaPluginStore; readonly catalogsFile?: string; readonly fetch?: typeof fetch }
 }
 
 const MAX_TURN_LIVE_FRAMES = 1_024
@@ -630,6 +638,11 @@ async function serveControl(
       cwd: join(options.sessionDir ?? join(workspaceRoot, ".runrail"), "usage"),
     },
     push: { dir: resolve(options.pushDir ?? join(homedir(), ".runrail", "push")), ...(options.pushFetch === undefined ? {} : { fetch: options.pushFetch }) },
+    orca: {
+      store: new OrcaPluginStore({ workspaceRoot, ...(options.orcaPluginsUserDir === undefined ? {} : { userRoot: resolve(options.orcaPluginsUserDir) }) }),
+      ...(options.orcaCatalogsFile === undefined ? {} : { catalogsFile: resolve(options.orcaCatalogsFile) }),
+      ...(options.orcaCatalogFetch === undefined ? {} : { fetch: options.orcaCatalogFetch }),
+    },
   }
   const gitStatus = (await timed("git-available", () => services.git.available())) ? "available" : "unavailable"
   const contract = createRunrailControlContract({
@@ -2276,6 +2289,152 @@ async function dispatch(
       await host.reload()
       return { extensions: host.extensions.map((ext) => ({ id: ext.id, path: ext.path, active: ext.active })), revision: host.currentRevision }
     }
+    case "plugin.orca.catalog.list":
+      return { catalogs: await listOrcaCatalogs(services.orca.catalogsFile) }
+    case "plugin.orca.catalog.add": {
+      const url = requireString(params.url, "url")
+      const name = optionalString(params.name)
+      const ref = optionalString(params.ref)
+      const catalog = await addOrcaCatalog({ url, ...(name === undefined ? {} : { name }), ...(ref === undefined ? {} : { ref }) }, services.orca.catalogsFile)
+      return { catalog, catalogs: await listOrcaCatalogs(services.orca.catalogsFile) }
+    }
+    case "plugin.orca.catalog.remove": {
+      const id = requireString(params.id, "id")
+      const removed = await removeOrcaCatalog(id, services.orca.catalogsFile)
+      return { removed, catalogs: await listOrcaCatalogs(services.orca.catalogsFile) }
+    }
+    case "plugin.orca.catalog.search": {
+      const rawQuery = typeof params.query === "string" ? params.query.trim() : undefined
+      const query = rawQuery !== undefined && rawQuery.length > 0 ? rawQuery : undefined
+      const catalogId = optionalString(params.catalogId)
+      const size = parseOptionalBound(params.size, 1, 100, "size")
+      const from = parseOptionalBound(params.from, 0, 10_000, "from")
+      return await searchOrcaCatalogs({
+        ...(query === undefined ? {} : { query }),
+        ...(catalogId === undefined ? {} : { catalogId }),
+        ...(size === undefined ? {} : { size }),
+        ...(from === undefined ? {} : { from }),
+        ...(services.orca.catalogsFile === undefined ? {} : { configPath: services.orca.catalogsFile }),
+        ...(services.orca.fetch === undefined ? {} : { fetchImpl: services.orca.fetch }),
+      })
+    }
+    case "plugin.orca.status":
+      return await services.orca.store.status()
+    case "plugin.orca.install": {
+      const approvalGranted = optionalBoolean(params.approvalGranted) === true
+      const scopeRaw = optionalString(params.scope)
+      if (scopeRaw !== undefined && scopeRaw !== "project" && scopeRaw !== "user") {
+        throw new ControlRpcError("CONTROL_INVALID_INPUT", 400, "scope must be 'project' or 'user'")
+      }
+      const enable = optionalBoolean(params.enable)
+      const sourceObj = isRecord(params.source) ? params.source : undefined
+      if (sourceObj === undefined) throw new ControlRpcError("CONTROL_INVALID_INPUT", 400, "source is required")
+      const kind = optionalString(sourceObj.kind)
+      let source: import("./plugins/orca/index.ts").OrcaInstallSource
+      if (kind === "local") {
+        source = { kind: "local", path: requireString(sourceObj.path, "source.path") }
+      } else if (kind === "git") {
+        const url = requireString(sourceObj.url, "source.url")
+        const ref = optionalString(sourceObj.ref)
+        const commit = optionalString(sourceObj.commit)
+        const path = optionalString(sourceObj.path)
+        const expectedContentHash = optionalString(sourceObj.expectedContentHash)
+        source = {
+          kind: "git",
+          url,
+          ...(ref === undefined ? {} : { ref }),
+          ...(commit === undefined ? {} : { commit }),
+          ...(path === undefined ? {} : { path }),
+          ...(expectedContentHash === undefined ? {} : { expectedContentHash }),
+        }
+      } else {
+        throw new ControlRpcError("CONTROL_INVALID_INPUT", 400, "source.kind must be 'git' or 'local'")
+      }
+      const plugin = await services.orca.store.install({
+        source,
+        ...(scopeRaw === undefined ? {} : { scope: scopeRaw }),
+        approvalGranted,
+        ...(enable === undefined ? {} : { enable }),
+      })
+      return { plugin, status: await services.orca.store.status() }
+    }
+    case "plugin.orca.uninstall": {
+      const id = requireString(params.id, "id")
+      const scopeRaw = optionalString(params.scope)
+      if (scopeRaw !== undefined && scopeRaw !== "project" && scopeRaw !== "user") {
+        throw new ControlRpcError("CONTROL_INVALID_INPUT", 400, "scope must be 'project' or 'user'")
+      }
+      const approvalGranted = optionalBoolean(params.approvalGranted) === true
+      const result = await services.orca.store.uninstall({
+        id,
+        ...(scopeRaw === undefined ? {} : { scope: scopeRaw }),
+        approvalGranted,
+      })
+      return { ...result, status: await services.orca.store.status() }
+    }
+    case "plugin.orca.enable":
+    case "plugin.orca.disable": {
+      const id = requireString(params.id, "id")
+      const enabled = method === "plugin.orca.enable"
+      const scopeRaw = optionalString(params.scope)
+      if (scopeRaw !== undefined && scopeRaw !== "project" && scopeRaw !== "user") {
+        throw new ControlRpcError("CONTROL_INVALID_INPUT", 400, "scope must be 'project' or 'user'")
+      }
+      const approvalGranted = optionalBoolean(params.approvalGranted) === true
+      const plugin = await services.orca.store.setEnabled({
+        id,
+        enabled,
+        ...(scopeRaw === undefined ? {} : { scope: scopeRaw }),
+        approvalGranted,
+      })
+      return { plugin, status: await services.orca.store.status() }
+    }
+    case "plugin.orca.asset": {
+      const pluginId = requireString(params.pluginId, "pluginId")
+      const path = requireString(params.path, "path")
+      return await services.orca.store.readAsset(pluginId, path)
+    }
+    case "plugin.orca.panel.load": {
+      const pluginId = requireString(params.pluginId, "pluginId")
+      const panelId = requireString(params.panelId, "panelId")
+      return await services.orca.store.loadPanelHtml(pluginId, panelId)
+    }
+    case "plugin.orca.host.call": {
+      const pluginId = requireString(params.pluginId, "pluginId")
+      const hostMethod = requireString(params.method, "method")
+      const hostParams = isRecord(params.params) ? params.params : undefined
+      const result = await dispatchOrcaHostCall(
+        {
+          store: services.orca.store,
+          workspace: controller.session.policy,
+          sessionSnapshot: () => {
+            const snap = controller.snapshot()
+            return { sessionId: snap.sessionId, backend: snap.backend, active: snap.active, queued: snap.queued }
+          },
+        },
+        { pluginId, method: hostMethod, ...(hostParams === undefined ? {} : { params: hostParams }) },
+      )
+      return { result }
+    }
+    case "plugin.orca.settings.set": {
+      const id = requireString(params.id, "id")
+      const key = requireString(params.key, "key")
+      const value = params.value
+      if (typeof value !== "boolean" && typeof value !== "string" && typeof value !== "number") {
+        throw new ControlRpcError("CONTROL_INVALID_INPUT", 400, "value must be a boolean, string, or number")
+      }
+      const scopeRaw = optionalString(params.scope)
+      if (scopeRaw !== undefined && scopeRaw !== "project" && scopeRaw !== "user") {
+        throw new ControlRpcError("CONTROL_INVALID_INPUT", 400, "scope must be 'project' or 'user'")
+      }
+      const settings = await services.orca.store.setSetting({
+        id,
+        key,
+        value,
+        ...(scopeRaw === undefined ? {} : { scope: scopeRaw }),
+      })
+      return { id, settings }
+    }
     default:
       throw new ControlRpcError("CONTROL_UNKNOWN_METHOD", 400, `unknown control method '${method}'`)
   }
@@ -2918,6 +3077,13 @@ function errorStatus(error: unknown): number {
     if (error.code === "SHARE_LIMIT") return 413
     if (error.code === "SHARE_ACCESS_DENIED") return 403
     return 409
+  }
+  if (error instanceof OrcaPluginError) {
+    if (error.code === "ORCA_PLUGIN_NOT_FOUND") return 404
+    if (error.code === "ORCA_CAPABILITY_DENIED" || error.code === "ORCA_PLUGIN_APPROVAL_REQUIRED") return 403
+    if (error.code === "ORCA_PLUGIN_LIMIT") return 413
+    if (error.code === "ORCA_CATALOG_UNAVAILABLE" || error.code === "ORCA_INSTALL_FAILED") return 502
+    return 400
   }
   return 500
 }
@@ -5422,6 +5588,7 @@ function publicError(error: unknown): { readonly code: string; readonly message:
   if (error instanceof GitError)
     return { code: `CONTROL_${error.code}`, message: error.message.slice(0, 512) }
   if (error instanceof RunrailSessionError) return { code: error.code, message: error.message.slice(0, 512) }
+  if (error instanceof OrcaPluginError) return { code: error.code, message: error.message.slice(0, 512) }
   // A coding tool's backend words its own failures (Codex refusing a request, a tool that exited, a remote agent's answer).
   if (error instanceof CommandAgentBackendError || error instanceof PtyAgentBackendError || error instanceof HttpAgentBackendError) return { code: error.code, message: error.reason.slice(0, 512) }
   // The vault code tells a client why the store failed (locked, timed out, unsafe permissions).
