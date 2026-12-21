@@ -51,6 +51,25 @@ export interface ReviewSearchResult {
   readonly pullRequests: readonly ReviewInboxEntry[]
 }
 
+export interface IssueSearchEntry {
+  readonly owner: string
+  readonly repo: string
+  readonly number: number
+  readonly url?: string
+  readonly title: string
+  readonly state: "open" | "closed"
+  readonly author?: string
+  readonly labels: readonly string[]
+  readonly assignees: readonly string[]
+  readonly commentsCount: number
+  readonly updatedAt?: number
+}
+
+export interface IssueSearchResult {
+  readonly total: number
+  readonly issues: readonly IssueSearchEntry[]
+}
+
 export interface PullRequestFile {
   readonly path: string
   readonly additions: number
@@ -125,6 +144,22 @@ const SEARCH_QUERY = `query($q: String!, $n: Int!) {
   }
 }`
 
+const ISSUE_SEARCH_QUERY = `query($q: String!, $n: Int!) {
+  search(query: $q, type: ISSUE, first: $n) {
+    issueCount
+    nodes {
+      ... on Issue {
+        number title url state updatedAt
+        author { login }
+        repository { name owner { login } }
+        labels(first: 20) { nodes { name } }
+        assignees(first: 20) { nodes { login } }
+        comments { totalCount }
+      }
+    }
+  }
+}`
+
 const VIEW_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed viewerPermission
@@ -157,6 +192,50 @@ export async function searchPullRequestsWithCli(target: GitHubCliTarget & { read
   const query = reviewSearchQuery(target.group, { ...(target.team === undefined ? {} : { team: target.team }), ...(target.text === undefined ? {} : { text: target.text }) })
   const output = await gh(target, ["api", "graphql", ...hostname(target), "-f", `query=${SEARCH_QUERY}`, "-f", `q=${query}`, "-F", `n=${String(target.limit)}`])
   return parseSearch(json(output), target.limit)
+}
+
+export interface IssueSearchOptions {
+  readonly state?: "open" | "closed" | "all"
+  readonly labels?: readonly string[]
+  readonly assignee?: string
+  readonly repos?: readonly string[]
+  readonly text?: string
+}
+
+/** The search string for account-wide and remote issues. */
+export function issueSearchQuery(options: IssueSearchOptions = {}): string {
+  const parts = ["is:issue", "archived:false"]
+  const state = options.state ?? "open"
+  if (state === "open" || state === "closed") parts.push(`is:${state}`)
+  const repos = (options.repos ?? []).filter((repo) => /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}\/[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/.test(repo))
+  if (repos.length > 0) {
+    for (const repo of repos.slice(0, 20)) parts.push(`repo:${repo}`)
+  } else {
+    parts.push("involves:@me")
+  }
+  for (const label of (options.labels ?? []).slice(0, 10)) {
+    const trimmed = label.trim()
+    if (trimmed.length > 0) parts.push(`label:"${trimmed.replace(/[\\"]/g, "\\$&")}"`)
+  }
+  if (options.assignee !== undefined && options.assignee.trim().length > 0) {
+    parts.push(`assignee:${options.assignee.trim()}`)
+  }
+  const words = options.text?.trim() ?? ""
+  if (words.length > 0) parts.push(words)
+  parts.push("sort:updated-desc")
+  return parts.join(" ")
+}
+
+export async function searchIssuesWithCli(target: GitHubCliTarget & IssueSearchOptions & { readonly limit: number }): Promise<IssueSearchResult> {
+  const query = issueSearchQuery({
+    ...(target.state === undefined ? {} : { state: target.state }),
+    ...(target.labels === undefined ? {} : { labels: target.labels }),
+    ...(target.assignee === undefined ? {} : { assignee: target.assignee }),
+    ...(target.repos === undefined ? {} : { repos: target.repos }),
+    ...(target.text === undefined ? {} : { text: target.text }),
+  })
+  const output = await gh(target, ["api", "graphql", ...hostname(target), "-f", `query=${ISSUE_SEARCH_QUERY}`, "-f", `q=${query}`, "-F", `n=${String(target.limit)}`])
+  return parseIssueSearch(json(output), target.limit)
 }
 
 export async function listTeamsWithCli(target: GitHubCliTarget): Promise<readonly ReviewTeam[]> {
@@ -193,6 +272,52 @@ export function parseSearch(value: unknown, limit: number): ReviewSearchResult {
   const pullRequests = nodes.slice(0, limit).map(inboxEntry).filter((entry) => entry !== undefined)
   const total = search?.issueCount
   return Object.freeze({ total: typeof total === "number" && Number.isSafeInteger(total) && total >= 0 ? total : pullRequests.length, pullRequests: Object.freeze(pullRequests) })
+}
+
+export function parseIssueSearch(value: unknown, limit: number): IssueSearchResult {
+  const search = record(record(record(value)?.data)?.search)
+  const nodes = search?.nodes
+  if (!Array.isArray(nodes)) throw new GitHubCliError("failed")
+  const issues = nodes.slice(0, limit).map(issueSearchEntry).filter((entry) => entry !== undefined)
+  const total = search?.issueCount
+  return Object.freeze({ total: typeof total === "number" && Number.isSafeInteger(total) && total >= 0 ? total : issues.length, issues: Object.freeze(issues) })
+}
+
+function issueSearchEntry(value: unknown): IssueSearchEntry | undefined {
+  const node = record(value)
+  const repository = record(node?.repository)
+  const owner = record(repository?.owner)?.login
+  const repo = repository?.name
+  const title = text(node?.title, 256)
+  if (node === undefined || typeof node.number !== "number" || !Number.isSafeInteger(node.number) || node.number < 1) return undefined
+  if (typeof owner !== "string" || !SEGMENT.test(owner) || typeof repo !== "string" || !SEGMENT.test(repo)) return undefined
+  if (title === undefined) return undefined
+  const url = httpsUrl(node.url)
+  const author = login(record(node.author)?.login)
+  const updatedAt = time(node.updatedAt)
+  const state: "open" | "closed" = node.state === "CLOSED" ? "closed" : "open"
+  const labels = nodesOf(node.labels)
+    .map((item) => text(record(item)?.name, 50))
+    .filter((name): name is string => name !== undefined)
+    .slice(0, 20)
+  const assignees = nodesOf(node.assignees)
+    .map((item) => login(record(item)?.login))
+    .filter((name): name is string => name !== undefined)
+    .slice(0, 20)
+  const commentsCount = count(record(node.comments)?.totalCount)
+  return Object.freeze({
+    owner,
+    repo,
+    number: node.number,
+    ...(url === undefined ? {} : { url }),
+    title,
+    state,
+    ...(author === undefined ? {} : { author }),
+    labels: Object.freeze(labels),
+    assignees: Object.freeze(assignees),
+    commentsCount,
+    ...(updatedAt === undefined ? {} : { updatedAt }),
+  })
 }
 
 export function parseTeams(value: unknown): readonly ReviewTeam[] {

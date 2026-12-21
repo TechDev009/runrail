@@ -13,6 +13,7 @@ import type { PluginPermission } from "./plugins/manifest.ts"
 import { ConnectorError, type ConnectorRegistry } from "./connectors/registry.ts"
 import { buildConnectorRegistry, CONNECTOR_KINDS, CONNECTOR_NAMES, connectorSecretId, ConnectorSetupStore, isConnectorKind, type ConnectorKind } from "./connectors/setup.ts"
 import { createConnectorsEndpoint } from "./connectors/mcp.ts"
+import { createConfiguredMcpEndpoint } from "./mcp/relay.ts"
 import { callConnector } from "./connectors/tools.ts"
 import type { MultiAgentCoordinator, RunrailAgentTask } from "./agents/runner.ts"
 import { createDefaultProviderCatalog, discoverProviderModels } from "./providers/catalog.ts"
@@ -69,7 +70,7 @@ import { BOT_TEMPLATES, BotError, parseBot, type BotIssueRef, type BotTrigger } 
 import { BotStore } from "./bots/store.ts"
 import type { TurnCheckpoints } from "./checkpoints/turns.ts"
 import { CodeHostError, CodeHostStore, GitError, GitWorkspace, ThreadWorktrees, knownHostService, outsideWorkTree, parseBranchName, parseCodeHost, parseGitService, parseRemoteName, parseWorktreeId, type GitRemote } from "./git/index.ts"
-import { failedChecksWithCli, listTeamsWithCli, mergePullRequestWithCli, postReviewWithCli, pullRequestDiffWithCli, REVIEW_QUERY_MAX_CHARS, REVIEW_SEARCH_MAX, searchPullRequestsWithCli, viewPullRequestWithCli, type ReviewComment, type ReviewTeam } from "./git/github-reviews.ts"
+import { failedChecksWithCli, listTeamsWithCli, mergePullRequestWithCli, postReviewWithCli, pullRequestDiffWithCli, REVIEW_QUERY_MAX_CHARS, REVIEW_SEARCH_MAX, searchIssuesWithCli, searchPullRequestsWithCli, viewPullRequestWithCli, type ReviewComment, type ReviewTeam } from "./git/github-reviews.ts"
 import { GITHUB_CLI_MAX_ASSIGNEES, GITHUB_CLI_MAX_ISSUES, GITHUB_CLI_MAX_LABELS, GITHUB_CLI_MAX_PULL_REQUESTS, GitHubCliError, commentIssueWithCli, createIssueWithCli, createPullRequestWithCli, editIssueWithCli, issueWithCli, listAssigneesWithCli, listIssuesWithCli, listLabelsWithCli, runGitHubCli, gitHubCliLogin, listPullRequestsWithCli, pullRequestFromRest, pullRequestsForBranchWithCli, setIssueStateWithCli } from "./git/github-cli.ts"
 import { AccountError, ConnectionSettingsError, hasToolConnectionKey, toolConnectionAccount, toolConnectionHome, type ConnectionEntry, connectionDestination, connectionPresetId, detectShellConnections, findImportableConnections, redactAccount, parseAccountRecord, resolveConnection, type AccountAuthMode, type AccountRecord, type ResolvedConnection, type ToolConnection } from "./accounts/index.ts"
 import { MAX_CREDENTIAL_SECRET_BYTES, type CredentialVault } from "./auth/vault.ts"
@@ -218,6 +219,8 @@ export interface RunrailControlRpcServerOptions extends RunrailSessionOptions {
   readonly connectorsFile?: string
   /** `mcpCommand` starts this program again as `connectors-mcp`, the route Claude Code takes to the connectors. */
   readonly connectorTools?: { readonly mcpCommand?: readonly string[] }
+  /** `mcpCommand` starts this program again as `mcp-relay`, the route non-native backends take to configured MCP servers. */
+  readonly mcpRelayTools?: { readonly mcpCommand?: readonly string[] }
 }
 export interface RunrailControlRpcServerHandle {
   readonly controller: RunrailSessionController
@@ -266,6 +269,8 @@ interface ControlServices {
   readonly images?: { readonly service: ImageService; readonly endpointToken: string }
   /** The built-in connectors the person turned on, and where that is kept. */
   readonly connectors: { readonly setup?: ConnectorSetupStore; readonly registry?: ConnectorRegistry; readonly endpointToken: string }
+  /** Dedicated bearer token for `POST /mcp-tools`, the configured MCP relay route. */
+  readonly mcpRelayToken: string
   /** Coding-tool sign-ins running in a terminal the person sees. */
   readonly logins: ToolLogins
   /** Sign-ins to remote MCP servers; present with a credential vault. */
@@ -390,6 +395,9 @@ async function serveControl(
   const connectorsToken = randomBytes(32).toString("hex")
   const connectorsEndpoint = builtConnectors !== undefined && builtConnectors.list().length > 0 && options.connectorTools?.mcpCommand !== undefined ? await createConnectorsEndpoint(options.connectorTools.mcpCommand) : undefined
   made.push(() => connectorsEndpoint?.remove())
+  const mcpRelayToken = randomBytes(32).toString("hex")
+  const mcpRelayEndpoint = options.mcpRelayTools?.mcpCommand !== undefined ? await createConfiguredMcpEndpoint(options.mcpRelayTools.mcpCommand) : undefined
+  made.push(() => mcpRelayEndpoint?.remove())
   const controller = await timed("session", () => RunrailSessionController.create({
     ...options,
     onLive: sinkLive,
@@ -399,6 +407,7 @@ async function serveControl(
     ...(computerTools === undefined ? {} : { computer: { bridge: computerBridge as ComputerBridge, ...(computerEndpoint === undefined ? {} : { mcpConfig: computerEndpoint.mcpConfig }) } }),
     ...(imageService === undefined ? {} : { images: { service: imageService, ...(imagesEndpoint === undefined ? {} : { mcpConfig: imagesEndpoint.mcpConfig }) } }),
     ...(builtConnectors === undefined ? {} : { connectors: { registry: builtConnectors, ...(connectorsEndpoint === undefined ? {} : { mcpConfig: connectorsEndpoint.mcpConfig, mcpServer: connectorsEndpoint.server, endpointFile: connectorsEndpoint.file }) } }),
+    ...(mcpRelayEndpoint === undefined ? {} : { mcpRelay: { mcpConfig: mcpRelayEndpoint.mcpConfig, mcpServer: mcpRelayEndpoint.server, endpointFile: mcpRelayEndpoint.file } }),
     ...(mcpOAuth === undefined ? {} : { mcpSignIns: mcpOAuth }),
     ...(mcpVariables === undefined ? {} : { mcpVariables }),
   }, options.toolConnection))
@@ -609,6 +618,7 @@ async function serveControl(
     ...(computerBridge === undefined ? {} : { computer: computerBridge }),
     ...(imageService === undefined ? {} : { images: { service: imageService, endpointToken: imagesToken } }),
     connectors: { ...(connectorSetup === undefined ? {} : { setup: connectorSetup }), ...(builtConnectors === undefined ? {} : { registry: builtConnectors }), endpointToken: connectorsToken },
+    mcpRelayToken,
     ...githubCliOption(options.githubCli),
     codeHosts,
     ...(options.threadsDir === undefined ? {} : { threadsDir: resolve(options.threadsDir) }),
@@ -705,7 +715,7 @@ async function serveControl(
         // The listener drops a connection that stays silent for 10 seconds. A turn, a push or a quiet event
         // stream is silent for longer, and each call bounds its own work, so an authorized request is exempt.
         const header = request.headers.get("authorization")
-        if (authorized(header, token) || (browserBridge !== undefined && authorized(header, browserBridge.endpointToken)) || (threadsBridge !== undefined && authorized(header, threadsBridge.endpointToken)) || (computerBridge !== undefined && authorized(header, computerBridge.endpointToken)) || (imageService !== undefined && authorized(header, imagesToken)) || (connectorsEndpoint !== undefined && authorized(header, connectorsToken))) server.timeout(request, 0)
+        if (authorized(header, token) || (browserBridge !== undefined && authorized(header, browserBridge.endpointToken)) || (threadsBridge !== undefined && authorized(header, threadsBridge.endpointToken)) || (computerBridge !== undefined && authorized(header, computerBridge.endpointToken)) || (imageService !== undefined && authorized(header, imagesToken)) || (connectorsEndpoint !== undefined && authorized(header, connectorsToken)) || (mcpRelayEndpoint !== undefined && authorized(header, mcpRelayToken))) server.timeout(request, 0)
         return handleRequest(request, token, maxBodyBytes, controller, nativeRuntime, contract, options.pluginManager, options.connectorRegistry, options.agentCoordinator, options.terminalBridge, unavailableTerminalCapabilities, services)
       },
     })
@@ -753,6 +763,13 @@ async function serveControl(
       // Without the file Claude Code lists no connector tools; nothing else changes.
     }
   }
+  if (mcpRelayEndpoint !== undefined) {
+    try {
+      await mcpRelayEndpoint.publish(url, mcpRelayToken)
+    } catch {
+      // Without the file relayed backends list no configured MCP tools; nothing else changes.
+    }
+  }
   return {
     controller,
     contract,
@@ -774,6 +791,7 @@ async function serveControl(
           () => computerEndpoint?.remove().catch(() => undefined),
           () => imagesEndpoint?.remove().catch(() => undefined),
           () => connectorsEndpoint?.remove().catch(() => undefined),
+          () => mcpRelayEndpoint?.remove().catch(() => undefined),
           // A sign-in left waiting would keep its callback port open after the engine is gone.
           () => nativeRuntime.signIn?.close(),
           () => services.logins.dispose(),
@@ -946,6 +964,17 @@ async function handleRequest(
       return jsonResponse({ ok: false, error: { code: error instanceof ConnectorError ? error.code : "CONNECTOR_FAILED", message } }, 200)
     }
   }
+  if (url.pathname === "/mcp-tools") {
+    if (request.method !== "POST") return jsonResponse({ ok: false, error: "CONTROL_METHOD_NOT_ALLOWED" }, 405)
+    if (!authorized(request.headers.get("authorization"), services.mcpRelayToken))
+      return jsonResponse({ ok: false, error: "CONTROL_UNAUTHORIZED" }, 401)
+    try {
+      return jsonResponse({ ok: true, result: await answerMcpToolCall(request, controller.session) })
+    } catch (error) {
+      const message = error instanceof Error ? error.message.slice(0, 500) : "the MCP tool could not run"
+      return jsonResponse({ ok: false, error: { code: "MCP_TOOL_FAILED", message } }, 200)
+    }
+  }
   if (url.pathname !== "/rpc") return jsonResponse({ ok: false, error: "CONTROL_NOT_FOUND" }, 404)
   if (request.method !== "POST") return jsonResponse({ ok: false, error: "CONTROL_METHOD_NOT_ALLOWED" }, 405)
   if (!authorized(request.headers.get("authorization"), token))
@@ -1109,6 +1138,7 @@ async function dispatch(
     case "git.issue.comment":
     case "git.issue.setState":
       return writeIssues(services, controller.session.policy.root, method, params)
+    case "git.issue.search":
     case "git.pr.search":
     case "git.pr.teams":
     case "git.pr.view":
@@ -2220,6 +2250,26 @@ const MAX_CONNECTOR_CALL_BYTES = 1_048_576
 const MAX_CONNECTOR_ANSWER_CHARS = 200_000
 
 /** `POST /connectors` from Claude Code's connector tools: the list this thread may use, or one call. */
+async function answerMcpToolCall(request: Request, session: RunrailSessionController["session"]): Promise<unknown> {
+  let value: unknown
+  try {
+    value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(await readBoundedBody(request, MAX_CONNECTOR_CALL_BYTES)))
+  } catch {
+    throw new Error("MCP relay request is not valid JSON")
+  }
+  const body = isRecord(value) ? value : {}
+  if (body.op === "list") return { tools: session.mcpRelayTools.map((tool) => ({ name: tool.name, description: tool.description, inputSchema: tool.inputSchema })) }
+  if (body.op !== "call" || typeof body.name !== "string") throw new Error("MCP relay request is invalid")
+  const tool = session.mcpRelayTools.find((candidate) => candidate.name === body.name)
+  if (tool === undefined) throw new Error("this thread may not use that MCP tool")
+  // This route cannot ask; a tool that waits for the person runs only on a single-use approval given in Claude Code.
+  if (tool.approval && session.mcpRelayApprovals?.take(tool.name, body.input) !== true)
+    throw new Error("this MCP tool waits for the person's approval, and none was given for this call")
+  const result = await tool.execute(body.input ?? {}, { signal: request.signal })
+  const text = typeof result === "string" ? result : JSON.stringify(result ?? null, null, 2) ?? "null"
+  return { text: text.slice(0, MAX_CONNECTOR_ANSWER_CHARS) }
+}
+
 async function answerConnectorCall(request: Request, session: RunrailSessionController["session"], registry: ConnectorRegistry): Promise<unknown> {
   let value: unknown
   try {
@@ -4135,7 +4185,7 @@ async function reviewInbox(services: ControlServices, method: string, params: Re
   // Inputs, and the person's confirmation for a write, are checked before anything is asked of the host or gh.
   const write = method === "git.pr.review.post" || method === "git.pr.merge"
   if (write && params.confirm !== true) throw new ControlRpcError("CONTROL_CONFIRMATION_REQUIRED", 428, "confirm must be true to write to GitHub")
-  const read = method === "git.pr.search" ? searchInput(params) : method === "git.pr.teams" ? undefined : pullRequest()
+  const read = method === "git.issue.search" ? issueSearchInput(params) : method === "git.pr.search" ? searchInput(params) : method === "git.pr.teams" ? undefined : pullRequest()
   const path = method === "git.pr.diff" && params.path !== undefined ? diffPath(params.path) : undefined
   const review = method === "git.pr.review.post" ? reviewInput(params) : undefined
   const merge = method === "git.pr.merge" ? mergeInput(params) : undefined
@@ -4144,6 +4194,10 @@ async function reviewInbox(services: ControlServices, method: string, params: Re
   if (services.githubCli === undefined) throw new ControlRpcError("CONTROL_PR_UNAVAILABLE", 501, "install the GitHub CLI (gh) to use the GitHub connection")
   const target = { command: services.githubCli, cwd, ...(host === "github.com" ? {} : { host }) }
   switch (method) {
+    case "git.issue.search": {
+      const search = read as ReturnType<typeof issueSearchInput>
+      return { host, ...(await fromCli("search issues", () => searchIssuesWithCli({ ...target, ...search }))) }
+    }
     case "git.pr.search": {
       const search = read as ReturnType<typeof searchInput>
       return { host, group: search.group, ...(await fromCli("search pull requests", () => searchPullRequestsWithCli({ ...target, ...search }))) }
@@ -4718,6 +4772,39 @@ function searchInput(params: Record<string, unknown>): { readonly group: "review
   const text = params.query
   if (text !== undefined && (typeof text !== "string" || text.length > REVIEW_QUERY_MAX_CHARS || /[\r\n\0]/.test(text))) invalid(`query must be one line up to ${String(REVIEW_QUERY_MAX_CHARS)} characters`)
   return { group, limit, ...(team === undefined ? {} : { team }), ...(typeof text === "string" && text.trim().length > 0 ? { text } : {}) }
+}
+
+function issueSearchInput(params: Record<string, unknown>): { readonly state: "open" | "closed" | "all"; readonly limit: number; readonly labels?: readonly string[]; readonly assignee?: string; readonly repos?: readonly string[]; readonly text?: string } {
+  const state = parseScalarEnum(params.state, ["open", "closed", "all"] as const, "state") ?? "open"
+  const limit = parseOptionalBound(params.limit, 1, REVIEW_SEARCH_MAX, "limit") ?? 50
+  const labels = Array.isArray(params.labels)
+    ? params.labels
+        .filter((item): item is string => typeof item === "string" && item.trim().length > 0 && item.length <= 50 && !/[\r\n\0]/.test(item))
+        .slice(0, 10)
+    : undefined
+  const assignee = typeof params.assignee === "string" && params.assignee.trim().length > 0
+    ? githubSegment(params.assignee.trim(), "assignee")
+    : undefined
+  const repos = Array.isArray(params.repos)
+    ? params.repos
+        .filter((item): item is string => typeof item === "string")
+        .slice(0, 20)
+        .map((item) => {
+          const [owner, repo, extra] = item.trim().split("/")
+          if (extra !== undefined) invalid("repo must be owner/repo")
+          return `${githubSegment(owner, "owner")}/${githubSegment(repo, "repo")}`
+        })
+    : undefined
+  const text = params.query
+  if (text !== undefined && (typeof text !== "string" || text.length > REVIEW_QUERY_MAX_CHARS || /[\r\n\0]/.test(text))) invalid(`query must be one line up to ${String(REVIEW_QUERY_MAX_CHARS)} characters`)
+  return {
+    state,
+    limit,
+    ...(labels !== undefined && labels.length > 0 ? { labels } : {}),
+    ...(assignee === undefined ? {} : { assignee }),
+    ...(repos !== undefined && repos.length > 0 ? { repos } : {}),
+    ...(typeof text === "string" && text.trim().length > 0 ? { text } : {}),
+  }
 }
 
 function diffPath(value: unknown): string {

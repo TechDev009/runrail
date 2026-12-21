@@ -47,6 +47,7 @@ import { McpClient } from "./mcp/client.ts"
 import { runRunrailMcpServer } from "./mcp/stdio.ts"
 import { browserMcpCommand, runBrowserMcpServer } from "./browser/mcp.ts"
 import { runConnectorsMcpServer } from "./connectors/mcp.ts"
+import { runConfiguredMcpServer } from "./mcp/relay.ts"
 import { runThreadsMcpServer } from "./threads/mcp.ts"
 import { runComputerMcpServer } from "./computer/mcp.ts"
 import { runImagesMcpServer } from "./images/mcp.ts"
@@ -86,7 +87,7 @@ import type { TranscriptStore } from "./transcript/store.ts"
 import { terminalText } from "./workbench/terminal-text.ts"
 export type RunrailBackendName = "replay" | "native" | "pi" | "codex" | "claude-code" | "copilot" | "opencode" | "gemini" | "goose" | "grok"
 export type RunrailVendorCli = "claude" | "codex"
-export type RunrailCommand = "run" | "pi" | "backends" | "models" | "providers" | "harnesses" | "compatibility" | "plugins" | "packages" | "serve" | "control" | "console" | "benchmark" | "mcp" | "browser-mcp" | "connectors-mcp" | "threads-mcp" | "computer-mcp" | "images-mcp" | "login" | "logout" | "auth" | "service" | "sessions" | "export" | "doctor" | "sdk" | "eval"
+export type RunrailCommand = "run" | "pi" | "backends" | "models" | "providers" | "harnesses" | "compatibility" | "plugins" | "packages" | "serve" | "control" | "console" | "benchmark" | "mcp" | "browser-mcp" | "connectors-mcp" | "mcp-relay" | "threads-mcp" | "computer-mcp" | "images-mcp" | "login" | "logout" | "auth" | "service" | "sessions" | "export" | "doctor" | "sdk" | "eval"
 export type VerificationName = "check" | "assure" | "test"
 export type RunrailTerminalStatus =
   | "succeeded"
@@ -378,6 +379,7 @@ export function parseCliArgs(argv: readonly string[], env: Readonly<Record<strin
   if (argv[0] === "mcp") return parseMcpCliArgs(argv.slice(1))
   if (argv[0] === "browser-mcp") return parseBrowserMcpCliArgs(argv.slice(1))
   if (argv[0] === "connectors-mcp") return parseBrowserMcpCliArgs(argv.slice(1), "connectors-mcp")
+  if (argv[0] === "mcp-relay") return parseBrowserMcpCliArgs(argv.slice(1), "mcp-relay")
   if (argv[0] === "threads-mcp") return parseBrowserMcpCliArgs(argv.slice(1), "threads-mcp")
   if (argv[0] === "computer-mcp") return parseBrowserMcpCliArgs(argv.slice(1), "computer-mcp")
   if (argv[0] === "images-mcp") return parseBrowserMcpCliArgs(argv.slice(1), "images-mcp")
@@ -1331,7 +1333,7 @@ function parseAuthCliArgs(argv: readonly string[]): CliOptions {
 }
 
 /** `browser-mcp`, `connectors-mcp`, `threads-mcp`, `computer-mcp` or `images-mcp --endpoint-file <path>`: started by Claude Code, never by a person. */
-function parseBrowserMcpCliArgs(argv: readonly string[], command: "browser-mcp" | "connectors-mcp" | "threads-mcp" | "computer-mcp" | "images-mcp" = "browser-mcp"): CliOptions {
+function parseBrowserMcpCliArgs(argv: readonly string[], command: "browser-mcp" | "connectors-mcp" | "mcp-relay" | "threads-mcp" | "computer-mcp" | "images-mcp" = "browser-mcp"): CliOptions {
   if (argv.length !== 2 || argv[0] !== "--endpoint-file") throw new Error(`${command} accepts only --endpoint-file <path>`)
   return {
     command,
@@ -2416,6 +2418,8 @@ export async function runCliMain(argv: readonly string[] = process.argv.slice(2)
       await runBrowserMcpServer({ endpointFile: options.browserEndpointFile })
     } else if (options.command === "connectors-mcp" && options.browserEndpointFile !== undefined) {
       await runConnectorsMcpServer({ endpointFile: options.browserEndpointFile })
+    } else if (options.command === "mcp-relay" && options.browserEndpointFile !== undefined) {
+      await runConfiguredMcpServer({ endpointFile: options.browserEndpointFile })
     } else if (options.command === "threads-mcp" && options.browserEndpointFile !== undefined) {
       await runThreadsMcpServer({ endpointFile: options.browserEndpointFile })
     } else if (options.command === "computer-mcp" && options.browserEndpointFile !== undefined) {
@@ -2555,6 +2559,7 @@ export async function runCliMain(argv: readonly string[] = process.argv.slice(2)
           connectorsFile: join(homedir(), ".runrail", "connectors.json"),
           setupRunsDir: join(homedir(), ".runrail", "setup-runs"),
           connectorTools: { mcpCommand: browserMcpCommand() },
+          mcpRelayTools: { mcpCommand: browserMcpCommand() },
           ...(options.threadTools === true ? { threadTools: { mcpCommand: browserMcpCommand() } } : {}),
           ...(options.computerTools === true ? { computerTools: { mcpCommand: browserMcpCommand() } } : {}),
           ...(options.imageTools === true ? { imageTools: { mcpCommand: browserMcpCommand() } } : {}),

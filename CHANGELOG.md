@@ -4,6 +4,13 @@ All notable changes to Runrail will be documented here.
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-21
+
+- Add account-wide and remote GitHub issue search via `git.issue.search` on the
+  system/app-wide engine, reusing `gh` GraphQL search and validation helpers.
+- Add MCP relay and Pi integration support with unit test coverage.
+- Update session, CLI, and Codex app-server bridge integration.
+
 ## [0.6.0] - 2026-12-19
 
 - Add read-only FCG language-server features to Code Mode, including
