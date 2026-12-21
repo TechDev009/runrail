@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { chmod, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { FileAccountStore, type AccountRecord } from "../../src/accounts/index.ts"
 import {
@@ -106,6 +107,11 @@ describe("credential vaults", () => {
       }
     })
   }
+
+  test("file vault accepts an absolute root on the current platform", () => {
+    expect(() => new FileCredentialVault({ root: join(tmpdir(), "runrail-vault-validation") })).not.toThrow()
+    expect(() => new FileCredentialVault({ root: "relative/vault" })).toThrow(VaultError)
+  })
 
   test("file vault writes owner-only files whose names do not reveal the account", async () => {
     const root = await mkdtemp(join("/tmp", "runrail-vault-"))
