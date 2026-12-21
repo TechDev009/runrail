@@ -316,7 +316,7 @@ export async function installPiPackage(options: {
     throw new PiResourceCompatibilityError("PI_RESOURCE_INVALID", "workspace root is invalid")
   }
   const source = normalizePiPackageSource(options.source)
-  const output = await runPiInstall(options.workspaceRoot, source)
+  const output = await runPiCli(options.workspaceRoot, ["install", "-l", source], "install")
   const [discovered, installedPackages] = await Promise.all([
     discoverPiExtensions(options.workspaceRoot),
     listInstalledPiPackages(options.workspaceRoot),
@@ -324,10 +324,37 @@ export async function installPiPackage(options: {
   return { source, output, discovered, installedPackages }
 }
 
-/** Install into project settings so the selected desktop project owns the package. */
-function runPiInstall(cwd: string, source: string): Promise<string> {
+/** Uninstall a Pi package using the `pi` CLI after explicit user consent. */
+export async function uninstallPiPackage(options: {
+  readonly workspaceRoot: string
+  readonly source: string
+  readonly scope?: "project" | "user"
+  readonly approvalGranted: boolean
+}): Promise<PiRegistryInstallResult> {
+  if (options.approvalGranted !== true) {
+    throw new PiResourceCompatibilityError("PI_RESOURCE_INVALID", "approvalGranted must be true to uninstall a Pi package")
+  }
+  if (typeof options.workspaceRoot !== "string" || !isAbsolute(options.workspaceRoot) || options.workspaceRoot.includes("\0")) {
+    throw new PiResourceCompatibilityError("PI_RESOURCE_INVALID", "workspace root is invalid")
+  }
+  if (options.scope !== undefined && options.scope !== "project" && options.scope !== "user") {
+    throw new PiResourceCompatibilityError("PI_RESOURCE_INVALID", "package scope is invalid")
+  }
+  const source = normalizePiPackageSource(options.source)
+  const scope = options.scope ?? "project"
+  const args = scope === "user" ? ["remove", source] : ["remove", "-l", source]
+  const output = await runPiCli(options.workspaceRoot, args, "remove")
+  const [discovered, installedPackages] = await Promise.all([
+    discoverPiExtensions(options.workspaceRoot),
+    listInstalledPiPackages(options.workspaceRoot),
+  ])
+  return { source, output, discovered, installedPackages }
+}
+
+/** Run `pi install` or `pi remove` in the project directory with bounded output and timeout. */
+function runPiCli(cwd: string, args: readonly string[], action: "install" | "remove"): Promise<string> {
   return new Promise((resolve, reject) => {
-    const child = spawn("pi", ["install", "-l", source], {
+    const child = spawn("pi", args, {
       cwd,
       stdio: ["ignore", "pipe", "pipe"],
       env: piInstallEnvironment(process.env),
@@ -340,7 +367,7 @@ function runPiInstall(cwd: string, source: string): Promise<string> {
     }
     const timer = setTimeout(() => {
       child.kill("SIGTERM")
-      reject(new PiResourceCompatibilityError("PI_RESOURCE_NOT_FOUND", `pi install timed out after ${String(INSTALL_TIMEOUT_MS / 1000)}s`))
+      reject(new PiResourceCompatibilityError("PI_RESOURCE_NOT_FOUND", `pi ${action} timed out after ${String(INSTALL_TIMEOUT_MS / 1000)}s`))
     }, INSTALL_TIMEOUT_MS)
     child.stdout.on("data", append)
     child.stderr.on("data", append)
@@ -357,7 +384,7 @@ function runPiInstall(cwd: string, source: string): Promise<string> {
       if (code === 0) {
         resolve(combined.trim())
       } else {
-        const message = combined.trim() || `pi install exited with code ${String(code ?? "unknown")}`
+        const message = combined.trim() || `pi ${action} exited with code ${String(code ?? "unknown")}`
         reject(new PiResourceCompatibilityError("PI_RESOURCE_INVALID", message.slice(0, 1_024)))
       }
     })

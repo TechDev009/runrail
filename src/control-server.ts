@@ -72,7 +72,7 @@ import type { TurnCheckpoints } from "./checkpoints/turns.ts"
 import { CodeHostError, CodeHostStore, GitError, GitWorkspace, ThreadWorktrees, knownHostService, outsideWorkTree, parseBranchName, parseCodeHost, parseGitService, parseRemoteName, parseWorktreeId, type GitRemote } from "./git/index.ts"
 import { createPiMigrationPlan, PiResourceAdapter } from "./plugins/pi/index.ts"
 import { discoverPiExtensions } from "./plugins/pi/extensions.ts"
-import { installPiPackage, listInstalledPiPackages, searchPiRegistry } from "./plugins/pi/registry.ts"
+import { installPiPackage, listInstalledPiPackages, searchPiRegistry, uninstallPiPackage } from "./plugins/pi/registry.ts"
 import { failedChecksWithCli, listTeamsWithCli, mergePullRequestWithCli, postReviewWithCli, pullRequestDiffWithCli, REVIEW_QUERY_MAX_CHARS, REVIEW_SEARCH_MAX, searchIssuesWithCli, searchPullRequestsWithCli, viewPullRequestWithCli, type ReviewComment, type ReviewTeam } from "./git/github-reviews.ts"
 import { GITHUB_CLI_MAX_ASSIGNEES, GITHUB_CLI_MAX_ISSUES, GITHUB_CLI_MAX_LABELS, GITHUB_CLI_MAX_PULL_REQUESTS, GitHubCliError, commentIssueWithCli, createIssueWithCli, createPullRequestWithCli, editIssueWithCli, issueWithCli, listAssigneesWithCli, listIssuesWithCli, listLabelsWithCli, runGitHubCli, gitHubCliLogin, listPullRequestsWithCli, pullRequestFromRest, pullRequestsForBranchWithCli, setIssueStateWithCli } from "./git/github-cli.ts"
 import { AccountError, ConnectionSettingsError, hasToolConnectionKey, toolConnectionAccount, toolConnectionHome, type ConnectionEntry, connectionDestination, connectionPresetId, detectShellConnections, findImportableConnections, redactAccount, parseAccountRecord, resolveConnection, type AccountAuthMode, type AccountRecord, type ResolvedConnection, type ToolConnection } from "./accounts/index.ts"
@@ -2189,6 +2189,28 @@ async function dispatch(
         })
       } catch (error) {
         throw new ControlRpcError("CONTROL_INVALID_INPUT", 400, error instanceof Error ? error.message : "Could not install Pi package")
+      }
+    }
+    case "plugin.pi.registry.uninstall": {
+      const source = requireString(params.source, "source")
+      const scope = requireString(params.scope, "scope")
+      if (scope !== "project" && scope !== "user") {
+        throw new ControlRpcError("CONTROL_INVALID_INPUT", 400, "scope must be project or user")
+      }
+      const approvalGranted = optionalBoolean(params.approvalGranted) === true
+      if (!approvalGranted) {
+        throw new ControlRpcError("CONTROL_INVALID_INPUT", 400, "approvalGranted must be true to uninstall a Pi package")
+      }
+      ensureControllerIdle(controller)
+      try {
+        return await uninstallPiPackage({
+          workspaceRoot: controller.session.policy.root,
+          source,
+          scope,
+          approvalGranted: true,
+        })
+      } catch (error) {
+        throw new ControlRpcError("CONTROL_INVALID_INPUT", 400, error instanceof Error ? error.message : "Could not uninstall Pi package")
       }
     }
     case "plugin.pi.status": {

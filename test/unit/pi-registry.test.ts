@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test"
-import { installPiPackage, normalizePiPackageSource, searchPiRegistry } from "../../src/plugins/pi/registry.ts"
+import { installPiPackage, normalizePiPackageSource, searchPiRegistry, uninstallPiPackage } from "../../src/plugins/pi/registry.ts"
 
 const originalFetch = globalThis.fetch
 
@@ -23,6 +23,15 @@ test("Pi package installation refuses to start without explicit approval", async
   await expect(installPiPackage({ workspaceRoot: "/tmp", source: "npm:@pi/extension", approvalGranted: false })).rejects.toMatchObject({
     code: "PI_RESOURCE_INVALID",
   })
+})
+
+test("Pi package removal refuses to start without explicit approval", async () => {
+  await expect(uninstallPiPackage({
+    workspaceRoot: "/tmp",
+    source: "npm:@pi/extension",
+    scope: "project",
+    approvalGranted: false,
+  })).rejects.toMatchObject({ code: "PI_RESOURCE_INVALID" })
 })
 
 test("Pi registry search parses and bounds untrusted npm metadata", async () => {

@@ -14,7 +14,8 @@ All notable changes to Runrail will be documented here.
 - Add read-only Pi package migration plans and a bounded Pi extension host status
   RPC for desktop clients, including configured project and user Pi packages.
 - Add bounded public npm package search and explicit project-local Pi CLI package
-  installation through the native control RPC.
+  installation plus approved project- and user-scoped removal through the
+  native control RPC.
 - Update session, CLI, and Codex app-server bridge integration.
 
 ## [0.6.0] - 2026-12-19
