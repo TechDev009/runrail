@@ -4,7 +4,9 @@ import { HandoffContractError, parsePortableHandoff } from "../../src/handoff.ts
 import { SetupRuns, type SetupTurnPort } from "../../src/setups/runner.ts"
 import { parseSetup } from "../../src/setups/schema.ts"
 import { buildLegHandoff } from "../../src/workflows/handoff.ts"
+import { WorkflowRuns } from "../../src/workflows/run.ts"
 import { parseWorkflow, workflowGraph } from "../../src/workflows/schema.ts"
+import type { WorkflowStore } from "../../src/workflows/store.ts"
 
 const PLAN_JSON = (title: string): string =>
   `Here is the plan:\n\`\`\`json\n${JSON.stringify({ summary: title, steps: [{ title, detail: "implement and verify" }] })}\n\`\`\``
@@ -80,7 +82,7 @@ describe("Phase 3: Council Mode setup schema & runner", () => {
       },
     }
 
-    const runs = new SetupRuns({ check: async () => ({ passed: true, exitCode: 0, tail: "", timedOut: false, stopped: false }) })
+    const runs = new SetupRuns({ check: async () => ({ id: "chk-1", passed: true, exitCode: 0, durationMs: 0, tail: "", truncated: false, timedOut: false, stopped: false }) })
     const started = runs.start(setup, "Add feature X", port)
     const final = await runs.settled(started.runId)
 
@@ -118,7 +120,7 @@ describe("Phase 3: Council Mode setup schema & runner", () => {
       },
     }
 
-    const runs = new SetupRuns({ check: async () => ({ passed: true, exitCode: 0, tail: "", timedOut: false, stopped: false }) })
+    const runs = new SetupRuns({ check: async () => ({ id: "chk-1", passed: true, exitCode: 0, durationMs: 0, tail: "", truncated: false, timedOut: false, stopped: false }) })
     const started = runs.start(setup, "Do Y", port)
     const final = await runs.settled(started.runId)
     expect(final.state).toBe("failed")
@@ -188,5 +190,76 @@ describe("Phase 2, 4b, 5: Workflows, Tag Team Handoff, Linear Triggers, Graph & 
     const bad = runAgentCliCommand({ command: "setup.validate", input: { id: "bad" } })
     expect(bad.ok).toBe(false)
     expect(bad.error?.code).toBe("SETUP_INVALID")
+  })
+
+  test("WorkflowRuns executes source-sync step when configured and records note", async () => {
+    const synced: string[] = []
+    const wf = parseWorkflow({
+      id: "sync-wf",
+      name: "Sync Test",
+      trigger: { kind: "manual" },
+      where: "checkout",
+      steps: [
+        { id: "sync-docs", kind: "source-sync", title: "Sync docs", source: "repo-docs" },
+        { id: "sync-notes", kind: "source-sync", title: "Sync notes", source: "team-notes" },
+      ],
+    })
+    const store = {
+      get: async () => ({ ...wf, runs: [] }),
+      record: async () => undefined,
+    } as unknown as WorkflowStore
+    const runs = new WorkflowRuns({
+      root: "/tmp",
+      store,
+      project: "test-proj",
+      setups: { get: async () => { throw new Error("unused") } },
+      setupRuns: new SetupRuns({ check: async () => ({ id: "chk-1", passed: true, exitCode: 0, durationMs: 0, tail: "", truncated: false, timedOut: false, stopped: false }) }),
+      createWorktree: async () => { throw new Error("unused") },
+      check: async () => ({ id: "chk-1", passed: true, exitCode: 0, durationMs: 0, tail: "", truncated: false, timedOut: false, stopped: false }),
+      syncSource: async (sourceId) => {
+        synced.push(sourceId)
+        return sourceId === "repo-docs" ? { note: "indexed 4 files" } : undefined
+      },
+    })
+
+    const started = await runs.startDefinition(wf, { kind: "manual" }, { checkout: true, record: false })
+    const final = await runs.settled(started.runId)
+
+    expect(final.state).toBe("succeeded")
+    expect(synced).toEqual(["repo-docs", "team-notes"])
+    expect(final.steps[0]?.status).toBe("done")
+    expect(final.steps[0]?.note).toBe("indexed 4 files")
+    expect(final.steps[1]?.status).toBe("done")
+    expect(final.steps[1]?.note).toBe("synced team-notes")
+  })
+
+  test("WorkflowRuns fails cleanly with WORKFLOW_SOURCE_SYNC_UNAVAILABLE when unconfigured", async () => {
+    const wf = parseWorkflow({
+      id: "sync-missing",
+      name: "Sync Missing",
+      trigger: { kind: "manual" },
+      where: "checkout",
+      steps: [{ id: "sync", kind: "source-sync", title: "Sync docs", source: "repo-docs" }],
+    })
+    const store = {
+      get: async () => ({ ...wf, runs: [] }),
+      record: async () => undefined,
+    } as unknown as WorkflowStore
+    const runs = new WorkflowRuns({
+      root: "/tmp",
+      store,
+      project: "test-proj",
+      setups: { get: async () => { throw new Error("unused") } },
+      setupRuns: new SetupRuns({ check: async () => ({ id: "chk-1", passed: true, exitCode: 0, durationMs: 0, tail: "", truncated: false, timedOut: false, stopped: false }) }),
+      createWorktree: async () => { throw new Error("unused") },
+      check: async () => ({ id: "chk-1", passed: true, exitCode: 0, durationMs: 0, tail: "", truncated: false, timedOut: false, stopped: false }),
+    })
+
+    const started = await runs.startDefinition(wf, { kind: "manual" }, { checkout: true, record: false })
+    const final = await runs.settled(started.runId)
+
+    expect(final.state).toBe("failed")
+    expect(final.error?.code).toBe("WORKFLOW_SOURCE_SYNC_UNAVAILABLE")
+    expect(final.steps[0]?.status).toBe("failed")
   })
 })

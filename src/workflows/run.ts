@@ -89,6 +89,8 @@ export interface WorkflowRunsOptions {
   readonly setupRuns: SetupRuns
   /** Optional memory service for isolated persona memory recall. */
   readonly memory?: Pick<MemoryService, "recall">
+  /** Optional callback to sync a named memory source during `source-sync` steps. */
+  readonly syncSource?: (sourceId: string) => Promise<{ readonly note?: string } | void>
   /** A worktree for one run, at the pull request's head when one started it. */
   readonly createWorktree: (input: { readonly id: string; readonly pr?: number }) => Promise<SetupWorktree>
   readonly check: (input: { readonly id: string; readonly cwd: string; readonly command: string; readonly timeoutMs: number }) => Promise<CheckResult>
@@ -453,6 +455,14 @@ export class WorkflowRuns {
         const approved = await this.#wait(run, { kind: "approve", stepId: step.id, title: step.title, ...(step.detail === undefined ? {} : { detail: step.detail }) })
         if (!approved) throw new RunStopped("WORKFLOW_DECLINED", `"${step.title}" was declined`)
         entry.note = "approved"
+        return
+      }
+      case "source-sync": {
+        if (this.options.syncSource === undefined) {
+          throw new RunStopped("WORKFLOW_SOURCE_SYNC_UNAVAILABLE", "source sync is not configured in this engine")
+        }
+        const synced = await this.options.syncSource(step.source)
+        entry.note = synced?.note ?? `synced ${step.source}`
         return
       }
       case "action":
