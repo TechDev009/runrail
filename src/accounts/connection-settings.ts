@@ -1,5 +1,5 @@
 import { mkdir, readFile, stat } from "node:fs/promises"
-import { join } from "node:path"
+import { isAbsolute, join } from "node:path"
 import { FileLockError, withFileLock } from "../auth/lock.ts"
 import { isImageRoute, type ImageRoute } from "../images/models.ts"
 import { writeFileAtomic } from "../runtime/atomic-write.ts"
@@ -113,7 +113,7 @@ export class FileConnectionSettingsStore implements ConnectionSettingsStore {
   private stamp: string | undefined
 
   constructor(options: { readonly root: string }) {
-    if (typeof options.root !== "string" || options.root.length === 0 || options.root.length > 4_096 || !options.root.startsWith("/")) throw new ConnectionSettingsError("CONNECTION_INVALID", "connection settings root is invalid")
+    if (typeof options.root !== "string" || options.root.length === 0 || options.root.length > 4_096 || !isAbsolute(options.root)) throw new ConnectionSettingsError("CONNECTION_INVALID", "connection settings root is invalid")
     this.root = options.root
     this.path = join(this.root, "connections.json")
     this.lockPath = join(this.root, "connections.lock")

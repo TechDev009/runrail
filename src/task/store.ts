@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto"
 import { mkdir, rename, unlink, writeFile } from "node:fs/promises"
-import { join } from "node:path"
+import { isAbsolute, join } from "node:path"
 import { NativeContractError, boundedNativeId } from "../native/errors.ts"
 import { parseNativeTaskRecord, type NativeTaskRecord, type NativeTaskStore } from "./types.ts"
 import { BoundedReadError, readBoundedText } from "../runtime/bounded-read.ts"
@@ -44,7 +44,7 @@ export class FileNativeTaskStore implements NativeTaskStore {
   private writing: Promise<void> = Promise.resolve()
 
   constructor(options: { readonly root: string; readonly maxTasks?: number; readonly maxBytes?: number }) {
-    if (typeof options.root !== "string" || options.root.length === 0 || options.root.length > 4_096 || !options.root.startsWith("/")) throw new NativeContractError("NATIVE_INVALID", "task store root is invalid")
+    if (typeof options.root !== "string" || options.root.length === 0 || options.root.length > 4_096 || !isAbsolute(options.root)) throw new NativeContractError("NATIVE_INVALID", "task store root is invalid")
     const maxBytes = options.maxBytes ?? 8 * 1024 * 1024
     if (!Number.isSafeInteger(maxBytes) || maxBytes < 1_024 || maxBytes > 64 * 1024 * 1024) throw new NativeContractError("NATIVE_LIMIT", "task store byte limit is invalid")
     this.root = options.root

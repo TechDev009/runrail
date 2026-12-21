@@ -1,5 +1,5 @@
 import { mkdir, readFile } from "node:fs/promises"
-import { join } from "node:path"
+import { isAbsolute, join } from "node:path"
 import { ShareError, InMemoryShareStore, parseShareAccessGrant, parseShareReference, type ShareAccessGrant, type ShareReference, type ShareStore } from "./types.ts"
 import { writeFileAtomic } from "../runtime/atomic-write.ts"
 
@@ -18,7 +18,7 @@ export class FileShareStore implements ShareStore {
   private writing: Promise<void> = Promise.resolve()
 
   constructor(options: { readonly root: string; readonly maxShares?: number; readonly maxBytes?: number }) {
-    if (typeof options.root !== "string" || options.root.length === 0 || options.root.length > 4_096 || !options.root.startsWith("/")) throw new ShareError("SHARE_INVALID", "share store root is invalid")
+    if (typeof options.root !== "string" || options.root.length === 0 || options.root.length > 4_096 || !isAbsolute(options.root)) throw new ShareError("SHARE_INVALID", "share store root is invalid")
     const maxBytes = options.maxBytes ?? 8 * 1024 * 1024
     if (!Number.isSafeInteger(maxBytes) || maxBytes < 1_024 || maxBytes > 128 * 1024 * 1024) throw new ShareError("SHARE_LIMIT", "share store byte limit is invalid")
     this.root = options.root

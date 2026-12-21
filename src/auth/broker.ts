@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto"
-import { join } from "node:path"
+import { isAbsolute, join } from "node:path"
 import { AccountError, EnvironmentCredentialBroker, type AccountReference, type AccountStatus, type AccountStore, type CredentialBroker, type CredentialLease } from "../accounts/types.ts"
 import { FileLockError, withFileLock } from "./lock.ts"
 import { VaultError, parseStoredCredential, type CredentialVault, type OAuthCredential, type StoredCredential, type VaultErrorCode } from "./vault.ts"
@@ -63,7 +63,7 @@ export class VaultCredentialBroker implements CredentialBroker {
   private readonly refreshing = new Map<string, Promise<StoredCredential>>()
 
   constructor(options: VaultCredentialBrokerOptions) {
-    if (typeof options.lockRoot !== "string" || options.lockRoot.length === 0 || options.lockRoot.length > 4_096 || !options.lockRoot.startsWith("/")) throw new AccountError("ACCOUNT_INVALID", "credential lock root is invalid")
+    if (typeof options.lockRoot !== "string" || options.lockRoot.length === 0 || options.lockRoot.length > 4_096 || !isAbsolute(options.lockRoot)) throw new AccountError("ACCOUNT_INVALID", "credential lock root is invalid")
     const refreshMarginMs = options.refreshMarginMs ?? 180_000
     if (!Number.isSafeInteger(refreshMarginMs) || refreshMarginMs < 0 || refreshMarginMs > 3_600_000) throw new AccountError("ACCOUNT_INVALID", "credential refresh margin is invalid")
     const refreshTimeoutMs = options.refreshTimeoutMs ?? 30_000

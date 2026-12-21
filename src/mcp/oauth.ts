@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto"
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises"
-import { dirname, join } from "node:path"
+import { dirname, isAbsolute, join } from "node:path"
 import { AccountError, InMemoryAccountStore, type AccountReference } from "../accounts/types.ts"
 import { CredentialRefreshError, CredentialStoreError, VaultCredentialBroker, type CredentialRefresher } from "../auth/broker.ts"
 import { createBrowserSignIn, createRefreshTokenRefresher, tokenCredential } from "../auth/flows.ts"
@@ -124,7 +124,7 @@ export class McpOAuth implements McpSignIns {
   readonly #vault: CredentialVault
 
   constructor(options: McpOAuthOptions) {
-    if (typeof options.root !== "string" || !options.root.startsWith("/")) throw new SignInError("AUTH_INVALID", "MCP sign-in root is invalid")
+    if (typeof options.root !== "string" || !isAbsolute(options.root)) throw new SignInError("AUTH_INVALID", "MCP sign-in root is invalid")
     this.#vault = options.vault
     this.#file = join(options.root, "mcp-oauth.json")
     this.#lock = join(options.root, "locks", "mcp-oauth.lock")

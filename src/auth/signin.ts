@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto"
+import { isAbsolute } from "node:path"
 import { connectionDestination } from "../accounts/connections.ts"
 import { parseAccountRecord, type AccountRecord, type AccountReference, type AccountStore } from "../accounts/types.ts"
 import { boundedNativeId } from "../native/errors.ts"
@@ -128,7 +129,7 @@ export class SignInManager {
     }
     const timeoutMs = options.timeoutMs ?? MAX_SIGN_IN_MS
     if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > MAX_SIGN_IN_MS) throw new SignInError("AUTH_INVALID", "sign-in timeout is invalid")
-    if (typeof options.stateRoot !== "string" || !options.stateRoot.startsWith("/") || options.stateRoot.length > 4_096) throw new SignInError("AUTH_INVALID", "sign-in state root is invalid")
+    if (typeof options.stateRoot !== "string" || !isAbsolute(options.stateRoot) || options.stateRoot.length > 4_096) throw new SignInError("AUTH_INVALID", "sign-in state root is invalid")
     this.flows = flows
     this.accounts = options.accounts
     this.broker = options.broker
