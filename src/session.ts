@@ -57,6 +57,7 @@ import { createContentModelPort, type RunrailContentModelPort, type RunrailConte
 import { createMcpContextResources, createMcpNativeTools, createMcpPromptCatalog } from "./mcp/bridge.ts"
 import type { McpClient } from "./mcp/client.ts"
 import { connectConfiguredMcp, grantConfiguredMcp, NO_CONFIGURED_MCP, type ConfiguredMcp, type McpServerStatus, type RelayedMcpTool } from "./mcp/configured.ts"
+import { listInstalledMcpServers } from "./mcp/installer.ts"
 import { CONFIGURED_MCP_ACP_HINT, CONFIGURED_MCP_HINT, CONFIGURED_MCP_SERVER, configuredMcpPermissions } from "./mcp/relay.ts"
 import { writePiConfiguredMcpExtension, type PiConfiguredMcpExtension } from "./mcp/pi.ts"
 import type { McpSignIns } from "./mcp/oauth.ts"
@@ -1375,10 +1376,14 @@ async function buildRunrailRuntime(options: RunrailSessionOptions, owned: (() =>
       // while this nested call avoids asking twice after the host approved it.
       ...(connectorToolOptions?.approve === undefined ? { approve: () => true } : {}),
     })
-  // The behavior file's servers, enabled Orca plugin MCP servers, and Nifra's in a Nifra project
-  // serve Runrail's own loop; a coding tool keeps its own MCP settings.
+  // The behavior file's servers, installed registry MCP servers (`.runrail/mcp.json` / `~/.runrail/mcp.json`),
+  // enabled Orca plugin MCP servers, and Nifra's in a Nifra project serve Runrail's own loop; a coding tool keeps its own MCP settings.
   const grants = behavior?.integrations
   const behaviorServers = behavior?.mcpServers ?? []
+  // Installed MCP servers are optional; a damaged store is ignored without blocking the workspace session.
+  const installedMcpRecords = options.readOnly === true
+    ? []
+    : await listInstalledMcpServers(policy.root).catch(() => [])
   // A damaged optional Orca store disables its integrations without blocking the workspace session.
   const orcaStatus = options.readOnly === true
     ? undefined
@@ -1387,6 +1392,13 @@ async function buildRunrailRuntime(options: RunrailSessionOptions, owned: (() =>
       ...(options.orcaPluginsUserDir === undefined ? {} : { userRoot: options.orcaPluginsUserDir }),
     }).status().catch(() => undefined)
   const existingServerNames = new Set(behaviorServers.map((server) => server.name))
+  const installedServers = installedMcpRecords
+    .map((entry) => entry.server)
+    .filter((server) => {
+      if (existingServerNames.has(server.name)) return false
+      existingServerNames.add(server.name)
+      return true
+    })
   const orcaServers = (orcaStatus?.mcpServers ?? [])
     .map((entry) => entry.server)
     .filter((server) => {
@@ -1394,7 +1406,9 @@ async function buildRunrailRuntime(options: RunrailSessionOptions, owned: (() =>
       existingServerNames.add(server.name)
       return true
     })
-  const baseServers = orcaServers.length === 0 ? behaviorServers : [...behaviorServers, ...orcaServers]
+  const baseServers = installedServers.length === 0 && orcaServers.length === 0
+    ? behaviorServers
+    : [...behaviorServers, ...installedServers, ...orcaServers]
   const nifraServer = options.backend === "native" ? nifraMcpServer(policy.root, options.nifra, baseServers) : undefined
   const servers = nifraServer === undefined ? baseServers : [...baseServers, nifraServer]
   // A server the role may not use is not started at all.

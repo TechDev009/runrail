@@ -14,6 +14,8 @@ import { ConnectorError, type ConnectorRegistry } from "./connectors/registry.ts
 import { buildConnectorRegistry, CONNECTOR_KINDS, CONNECTOR_NAMES, connectorSecretId, ConnectorSetupStore, isConnectorKind, type ConnectorKind } from "./connectors/setup.ts"
 import { createConnectorsEndpoint } from "./connectors/mcp.ts"
 import { createConfiguredMcpEndpoint } from "./mcp/relay.ts"
+import { installMcpServer, listInstalledMcpServers, searchMcpRegistry, uninstallMcpServer } from "./mcp/index.ts"
+import { addSkillCatalog, installSkillPack, listSkillCatalogs, removeSkillCatalog, searchSkillCatalogs, uninstallSkillPack } from "./skills/index.ts"
 import { callConnector } from "./connectors/tools.ts"
 import type { MultiAgentCoordinator, RunrailAgentTask } from "./agents/runner.ts"
 import { createDefaultProviderCatalog, discoverProviderModels } from "./providers/catalog.ts"
@@ -1913,6 +1915,73 @@ async function dispatch(
       return requireAgentCoordinator(agentCoordinator).listProfiles()
     case "mcp.status":
       return { servers: controller.session.mcpStatus() }
+    case "mcp.registry.search": {
+      const rawQuery = typeof params.query === "string" ? params.query.trim() : undefined
+      const query = rawQuery !== undefined && rawQuery.length > 0 ? rawQuery : undefined
+      const size = parseOptionalBound(params.size, 1, 50, "size")
+      const from = parseOptionalBound(params.from, 0, 10_000, "from")
+      const registryUrl = optionalString(params.registryUrl)
+      try {
+        return await searchMcpRegistry({
+          ...(query === undefined ? {} : { query }),
+          ...(size === undefined ? {} : { size }),
+          ...(from === undefined ? {} : { from }),
+          ...(registryUrl === undefined ? {} : { registryUrl }),
+        })
+      } catch (error) {
+        throw new ControlRpcError("CONTROL_INVALID_INPUT", 502, error instanceof Error ? error.message : "Could not search MCP registry")
+      }
+    }
+    case "mcp.registry.installed":
+      return { installed: await listInstalledMcpServers(controller.session.policy.root) }
+    case "mcp.registry.install": {
+      const approvalGranted = optionalBoolean(params.approvalGranted) === true
+      const scopeRaw = optionalString(params.scope)
+      if (scopeRaw !== undefined && scopeRaw !== "project" && scopeRaw !== "user") {
+        throw new ControlRpcError("CONTROL_INVALID_INPUT", 400, "scope must be 'project' or 'user'")
+      }
+      const serverObj = isRecord(params.server) ? params.server : undefined
+      if (serverObj === undefined) throw new ControlRpcError("CONTROL_INVALID_INPUT", 400, "server is required")
+      const transport = serverObj.transport === "http" ? "http" : serverObj.transport === "stdio" ? "stdio" : undefined
+      if (transport === undefined) throw new ControlRpcError("CONTROL_INVALID_INPUT", 400, "server.transport must be 'http' or 'stdio'")
+      try {
+        return await installMcpServer({
+          workspaceRoot: controller.session.policy.root,
+          ...(scopeRaw === undefined ? {} : { scope: scopeRaw }),
+          approvalGranted,
+          server: {
+            name: requireString(serverObj.name, "server.name"),
+            transport,
+            ...(typeof serverObj.url === "string" ? { url: serverObj.url } : {}),
+            ...(typeof serverObj.bearerEnv === "string" ? { bearerEnv: serverObj.bearerEnv } : {}),
+            ...(typeof serverObj.command === "string" ? { command: serverObj.command } : {}),
+            ...(Array.isArray(serverObj.args) ? { args: serverObj.args.filter((a): a is string => typeof a === "string") } : {}),
+            ...(Array.isArray(serverObj.env) ? { env: serverObj.env.filter((e): e is string => typeof e === "string") } : {}),
+            ...(typeof serverObj.enabled === "boolean" ? { enabled: serverObj.enabled } : {}),
+          },
+        })
+      } catch (error) {
+        throw new ControlRpcError("CONTROL_INVALID_INPUT", 400, error instanceof Error ? error.message : "Could not install MCP server")
+      }
+    }
+    case "mcp.registry.uninstall": {
+      const name = requireBoundedString(params.name, "server name", 32)
+      const scopeRaw = optionalString(params.scope)
+      if (scopeRaw !== undefined && scopeRaw !== "project" && scopeRaw !== "user") {
+        throw new ControlRpcError("CONTROL_INVALID_INPUT", 400, "scope must be 'project' or 'user'")
+      }
+      const approvalGranted = optionalBoolean(params.approvalGranted) === true
+      try {
+        return await uninstallMcpServer({
+          workspaceRoot: controller.session.policy.root,
+          ...(scopeRaw === undefined ? {} : { scope: scopeRaw }),
+          approvalGranted,
+          name,
+        })
+      } catch (error) {
+        throw new ControlRpcError("CONTROL_INVALID_INPUT", 400, error instanceof Error ? error.message : "Could not uninstall MCP server")
+      }
+    }
     case "nifra.status":
       return controller.session.nifraUse()
     case "mcp.check": {
@@ -1933,6 +2002,99 @@ async function dispatch(
         return await controller.setSkillEnabled(id, enabled)
       } catch (error) {
         throw new ControlRpcError("CONTROL_INVALID_INPUT", 400, error instanceof Error ? error.message : "skill update failed")
+      }
+    }
+    case "skills.catalog.list":
+      return { catalogs: await listSkillCatalogs() }
+    case "skills.catalog.add": {
+      const url = requireString(params.url, "url")
+      const name = optionalString(params.name)
+      const ref = optionalString(params.ref)
+      try {
+        const catalog = await addSkillCatalog({ url, ...(name === undefined ? {} : { name }), ...(ref === undefined ? {} : { ref }) })
+        return { catalog, catalogs: await listSkillCatalogs() }
+      } catch (error) {
+        throw new ControlRpcError("CONTROL_INVALID_INPUT", 400, error instanceof Error ? error.message : "Could not add skill catalog")
+      }
+    }
+    case "skills.catalog.remove": {
+      const id = requireString(params.id, "id")
+      const removed = await removeSkillCatalog(id)
+      return { removed, catalogs: await listSkillCatalogs() }
+    }
+    case "skills.catalog.search": {
+      const rawQuery = typeof params.query === "string" ? params.query.trim() : undefined
+      const query = rawQuery !== undefined && rawQuery.length > 0 ? rawQuery : undefined
+      const catalogId = optionalString(params.catalogId)
+      const size = parseOptionalBound(params.size, 1, 50, "size")
+      const from = parseOptionalBound(params.from, 0, 10_000, "from")
+      try {
+        return await searchSkillCatalogs({
+          ...(query === undefined ? {} : { query }),
+          ...(catalogId === undefined ? {} : { catalogId }),
+          ...(size === undefined ? {} : { size }),
+          ...(from === undefined ? {} : { from }),
+        })
+      } catch (error) {
+        throw new ControlRpcError("CONTROL_INVALID_INPUT", 502, error instanceof Error ? error.message : "Could not search skill catalogs")
+      }
+    }
+    case "skills.install": {
+      const id = requireBoundedSkillId(params.id)
+      const approvalGranted = optionalBoolean(params.approvalGranted) === true
+      const scopeRaw = optionalString(params.scope)
+      if (scopeRaw !== undefined && scopeRaw !== "project" && scopeRaw !== "user") {
+        throw new ControlRpcError("CONTROL_INVALID_INPUT", 400, "scope must be 'project' or 'user'")
+      }
+      const sourceObj = isRecord(params.source) ? params.source : undefined
+      if (sourceObj === undefined) throw new ControlRpcError("CONTROL_INVALID_INPUT", 400, "source is required")
+      const kind = optionalString(sourceObj.kind)
+      const source = kind === "local"
+        ? { kind: "local" as const, path: requireString(sourceObj.path, "source.path") }
+        : kind === "git"
+          ? {
+              kind: "git" as const,
+              url: requireString(sourceObj.url, "source.url"),
+              ...(optionalString(sourceObj.ref) === undefined ? {} : { ref: optionalString(sourceObj.ref) }),
+              ...(optionalString(sourceObj.path) === undefined ? {} : { path: optionalString(sourceObj.path) }),
+              ...(optionalString(sourceObj.expectedContentHash) === undefined ? {} : { expectedContentHash: optionalString(sourceObj.expectedContentHash) }),
+            }
+          : undefined
+      if (source === undefined) throw new ControlRpcError("CONTROL_INVALID_INPUT", 400, "source.kind must be 'git' or 'local'")
+      ensureControllerIdle(controller)
+      try {
+        const installed = await installSkillPack({
+          id,
+          source,
+          workspaceRoot: controller.session.policy.root,
+          ...(scopeRaw === undefined ? {} : { scope: scopeRaw }),
+          approvalGranted,
+        })
+        await controller.refreshSkills()
+        return { installed, skills: controller.listSkills() }
+      } catch (error) {
+        throw new ControlRpcError("CONTROL_INVALID_INPUT", 400, error instanceof Error ? error.message : "Could not install skill")
+      }
+    }
+    case "skills.uninstall": {
+      const id = requireBoundedSkillId(params.id)
+      const approvalGranted = optionalBoolean(params.approvalGranted) === true
+      const scopeRaw = optionalString(params.scope)
+      if (scopeRaw !== undefined && scopeRaw !== "project" && scopeRaw !== "user") {
+        throw new ControlRpcError("CONTROL_INVALID_INPUT", 400, "scope must be 'project' or 'user'")
+      }
+      ensureControllerIdle(controller)
+      try {
+        const result = await uninstallSkillPack({
+          id,
+          workspaceRoot: controller.session.policy.root,
+          ...(scopeRaw === undefined ? {} : { scope: scopeRaw }),
+          approvalGranted,
+        })
+        await controller.refreshSkills()
+        return { ...result, skills: controller.listSkills() }
+      } catch (error) {
+        throw new ControlRpcError("CONTROL_INVALID_INPUT", 400, error instanceof Error ? error.message : "Could not uninstall skill")
       }
     }
     case "agent.run":
