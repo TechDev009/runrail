@@ -72,6 +72,7 @@ import type { TurnCheckpoints } from "./checkpoints/turns.ts"
 import { CodeHostError, CodeHostStore, GitError, GitWorkspace, ThreadWorktrees, knownHostService, outsideWorkTree, parseBranchName, parseCodeHost, parseGitService, parseRemoteName, parseWorktreeId, type GitRemote } from "./git/index.ts"
 import { createPiMigrationPlan, PiResourceAdapter } from "./plugins/pi/index.ts"
 import { discoverPiExtensions } from "./plugins/pi/extensions.ts"
+import { installPiPackage, searchPiRegistry } from "./plugins/pi/registry.ts"
 import { failedChecksWithCli, listTeamsWithCli, mergePullRequestWithCli, postReviewWithCli, pullRequestDiffWithCli, REVIEW_QUERY_MAX_CHARS, REVIEW_SEARCH_MAX, searchIssuesWithCli, searchPullRequestsWithCli, viewPullRequestWithCli, type ReviewComment, type ReviewTeam } from "./git/github-reviews.ts"
 import { GITHUB_CLI_MAX_ASSIGNEES, GITHUB_CLI_MAX_ISSUES, GITHUB_CLI_MAX_LABELS, GITHUB_CLI_MAX_PULL_REQUESTS, GitHubCliError, commentIssueWithCli, createIssueWithCli, createPullRequestWithCli, editIssueWithCli, issueWithCli, listAssigneesWithCli, listIssuesWithCli, listLabelsWithCli, runGitHubCli, gitHubCliLogin, listPullRequestsWithCli, pullRequestFromRest, pullRequestsForBranchWithCli, setIssueStateWithCli } from "./git/github-cli.ts"
 import { AccountError, ConnectionSettingsError, hasToolConnectionKey, toolConnectionAccount, toolConnectionHome, type ConnectionEntry, connectionDestination, connectionPresetId, detectShellConnections, findImportableConnections, redactAccount, parseAccountRecord, resolveConnection, type AccountAuthMode, type AccountRecord, type ResolvedConnection, type ToolConnection } from "./accounts/index.ts"
@@ -2156,6 +2157,37 @@ async function dispatch(
         return { migration: createPiMigrationPlan(bundle) }
       } catch (error) {
         throw new ControlRpcError("CONTROL_INVALID_INPUT", 400, error instanceof Error ? error.message : "Could not plan Pi package migration")
+      }
+    }
+    case "plugin.pi.registry.search": {
+      const query = optionalString(params.query)
+      const size = parseOptionalBound(params.size, 1, 50, "size")
+      const from = parseOptionalBound(params.from, 0, 10_000, "from")
+      try {
+        return await searchPiRegistry({
+          ...(query === undefined ? {} : { query }),
+          ...(size === undefined ? {} : { size }),
+          ...(from === undefined ? {} : { from }),
+        })
+      } catch (error) {
+        throw new ControlRpcError("CONTROL_INVALID_INPUT", 502, error instanceof Error ? error.message : "Could not search Pi package registry")
+      }
+    }
+    case "plugin.pi.registry.install": {
+      const source = requireString(params.source, "source")
+      const approvalGranted = optionalBoolean(params.approvalGranted) === true
+      if (!approvalGranted) {
+        throw new ControlRpcError("CONTROL_INVALID_INPUT", 400, "approvalGranted must be true to install a remote Pi package")
+      }
+      ensureControllerIdle(controller)
+      try {
+        return await installPiPackage({
+          workspaceRoot: controller.session.policy.root,
+          source,
+          approvalGranted: true,
+        })
+      } catch (error) {
+        throw new ControlRpcError("CONTROL_INVALID_INPUT", 400, error instanceof Error ? error.message : "Could not install Pi package")
       }
     }
     case "plugin.pi.status": {

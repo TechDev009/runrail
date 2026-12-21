@@ -1,0 +1,289 @@
+import { spawn } from "node:child_process"
+import { isAbsolute } from "node:path"
+import { discoverPiExtensions } from "./extensions.ts"
+import { PiResourceCompatibilityError } from "./errors.ts"
+
+const NPM_SEARCH_URL = "https://registry.npmjs.org/-/v1/search"
+const MAX_SEARCH_SIZE = 50
+const DEFAULT_SEARCH_SIZE = 20
+const SEARCH_TIMEOUT_MS = 15_000
+const INSTALL_TIMEOUT_MS = 120_000
+const MAX_OUTPUT_CHARS = 32_000
+const MAX_REGISTRY_RESPONSE_BYTES = 1_000_000
+const MAX_REGISTRY_RESULTS = 50
+
+const SAFE_NPM_NAME = /^(?:@[a-z0-9][a-z0-9._-]{0,127}\/)?[a-z0-9][a-z0-9._-]{0,127}$/i
+const SAFE_NPM_VERSION = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$/
+const SAFE_NPM_SPEC = /^(?:@[a-z0-9][a-z0-9._-]{0,127}\/)?[a-z0-9][a-z0-9._-]{0,127}(?:@[A-Za-z0-9._+^-]{1,64})?$/i
+const SAFE_GIT_URL = /^(?:https:\/\/|git\+https:\/\/|git:\/\/)[A-Za-z0-9._~:/?#[\]@!$&'()*+,;=%-]+$/
+const PI_INSTALL_ENV_KEYS = ["PATH", "HOME", "USER", "LOGNAME", "TMPDIR", "TMP", "TEMP", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "PI_CODING_AGENT_DIR", "SystemRoot", "PATHEXT"] as const
+
+export interface PiRegistryPackageLinks {
+  readonly npm?: string
+  readonly repository?: string
+  readonly homepage?: string
+}
+
+export interface PiRegistryPackage {
+  readonly name: string
+  readonly version: string
+  readonly description?: string
+  readonly author?: string
+  readonly date?: string
+  readonly keywords: readonly string[]
+  readonly links: PiRegistryPackageLinks
+}
+
+export interface PiRegistrySearchResult {
+  readonly total: number
+  readonly packages: readonly PiRegistryPackage[]
+}
+
+export interface PiRegistryInstallResult {
+  readonly source: string
+  readonly output: string
+  readonly discovered: readonly string[]
+}
+
+/** Search the public npm registry for packages tagged with the `pi-package` keyword. */
+export async function searchPiRegistry(options: {
+  readonly query?: string
+  readonly size?: number
+  readonly from?: number
+} = {}): Promise<PiRegistrySearchResult> {
+  const rawQuery = (options.query ?? "").trim()
+  if (rawQuery.length > 200 || /[\0\r\n]/.test(rawQuery)) {
+    throw new PiResourceCompatibilityError("PI_RESOURCE_INVALID", "search query is invalid")
+  }
+  const size = boundedInteger(options.size, DEFAULT_SEARCH_SIZE, 1, MAX_SEARCH_SIZE, "size")
+  const from = boundedInteger(options.from, 0, 0, 10_000, "from")
+  const text = rawQuery.length > 0 ? `keywords:pi-package ${rawQuery}` : "keywords:pi-package"
+  const url = `${NPM_SEARCH_URL}?text=${encodeURIComponent(text)}&size=${String(size)}&from=${String(from)}`
+
+  let response: Response
+  try {
+    response = await fetch(url, {
+      headers: { accept: "application/json" },
+      signal: AbortSignal.timeout(SEARCH_TIMEOUT_MS),
+    })
+  } catch (error) {
+    throw new PiResourceCompatibilityError(
+      "PI_RESOURCE_NOT_FOUND",
+      error instanceof Error ? `Could not reach npm registry: ${error.message}` : "Could not reach npm registry",
+    )
+  }
+  if (!response.ok) {
+    throw new PiResourceCompatibilityError("PI_RESOURCE_NOT_FOUND", `npm registry returned HTTP ${String(response.status)}`)
+  }
+  return parseRegistrySearchResponse(await readBoundedJson(response))
+}
+
+function parseRegistrySearchResponse(value: unknown): PiRegistrySearchResult {
+  if (!isRecord(value) || !Array.isArray(value.objects)) {
+    throw new PiResourceCompatibilityError("PI_RESOURCE_INVALID", "npm registry response is invalid")
+  }
+  const packages: PiRegistryPackage[] = []
+  for (const entry of value.objects.slice(0, MAX_REGISTRY_RESULTS)) {
+    if (!isRecord(entry) || !isRecord(entry.package)) continue
+    const pkg = entry.package
+    const name = boundedText(pkg.name, 256)
+    const version = boundedText(pkg.version, 64)
+    if (name === undefined || !SAFE_NPM_NAME.test(name) || version === undefined || !SAFE_NPM_VERSION.test(version)) continue
+    const links = isRecord(pkg.links) ? pkg.links : {}
+    const publisher = isRecord(pkg.publisher) ? pkg.publisher : undefined
+    const authorRecord = isRecord(pkg.author) ? pkg.author : undefined
+    const author = displayText(publisher?.username ?? authorRecord?.name, 128)
+    const description = displayText(pkg.description, 1_024)
+    const date = boundedText(pkg.date, 64)
+    const npmLink = httpsUrl(links.npm)
+    const repositoryLink = httpsUrl(links.repository)
+    const homepageLink = httpsUrl(links.homepage)
+    const keywords = Array.isArray(pkg.keywords)
+      ? pkg.keywords.slice(0, 16).flatMap((item) => {
+          const keyword = boundedText(item, 64)
+          return keyword === undefined ? [] : [keyword]
+        })
+      : []
+    packages.push({
+      name,
+      version,
+      ...(description === undefined ? {} : { description }),
+      ...(author === undefined ? {} : { author }),
+      ...(date === undefined ? {} : { date }),
+      keywords,
+      links: {
+        ...(npmLink === undefined ? {} : { npm: npmLink }),
+        ...(repositoryLink === undefined ? {} : { repository: repositoryLink }),
+        ...(homepageLink === undefined ? {} : { homepage: homepageLink }),
+      },
+    })
+  }
+  return {
+    total: typeof value.total === "number" && Number.isSafeInteger(value.total) && value.total >= 0 ? value.total : packages.length,
+    packages,
+  }
+}
+
+async function readBoundedJson(response: Response): Promise<unknown> {
+  const contentLength = response.headers.get("content-length")
+  if (contentLength !== null && (!/^\d+$/.test(contentLength) || Number(contentLength) > MAX_REGISTRY_RESPONSE_BYTES)) {
+    throw new PiResourceCompatibilityError("PI_RESOURCE_LIMIT", "npm registry response is too large")
+  }
+  const reader = response.body?.getReader()
+  if (reader === undefined) throw new PiResourceCompatibilityError("PI_RESOURCE_INVALID", "npm registry response has no body")
+  const decoder = new TextDecoder("utf-8", { fatal: true })
+  let bytes = 0
+  let text = ""
+  try {
+    for (;;) {
+      const chunk = await reader.read()
+      if (chunk.done) break
+      bytes += chunk.value.byteLength
+      if (bytes > MAX_REGISTRY_RESPONSE_BYTES) {
+        await reader.cancel()
+        throw new PiResourceCompatibilityError("PI_RESOURCE_LIMIT", "npm registry response is too large")
+      }
+      text += decoder.decode(chunk.value, { stream: true })
+    }
+    text += decoder.decode()
+  } catch (error) {
+    if (error instanceof PiResourceCompatibilityError) throw error
+    throw new PiResourceCompatibilityError("PI_RESOURCE_INVALID", "npm registry response could not be read")
+  } finally {
+    reader.releaseLock()
+  }
+  try {
+    return JSON.parse(text) as unknown
+  } catch {
+    throw new PiResourceCompatibilityError("PI_RESOURCE_INVALID", "npm registry response is not valid JSON")
+  }
+}
+
+function boundedInteger(value: number | undefined, fallback: number, minimum: number, maximum: number, field: string): number {
+  if (value === undefined) return fallback
+  if (!Number.isSafeInteger(value) || value < minimum || value > maximum) {
+    throw new PiResourceCompatibilityError("PI_RESOURCE_INVALID", `${field} is invalid`)
+  }
+  return value
+}
+
+function boundedText(value: unknown, maximum: number): string | undefined {
+  return typeof value === "string" && value.length > 0 && value.length <= maximum && !/[\0\r\n]/.test(value) ? value : undefined
+}
+
+function displayText(value: unknown, maximum: number): string | undefined {
+  if (typeof value !== "string") return undefined
+  const text = value.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, maximum)
+  return text.length === 0 ? undefined : text
+}
+
+function httpsUrl(value: unknown): string | undefined {
+  const text = boundedText(value, 2_048)
+  if (text === undefined) return undefined
+  try {
+    const url = new URL(text)
+    if (url.protocol !== "https:" || url.username.length > 0 || url.password.length > 0) return undefined
+    return url.toString()
+  } catch {
+    // Invalid registry links are display metadata and can be safely omitted.
+    return undefined
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+}
+
+/** Normalize and validate an npm or git package specifier for `pi install`. */
+export function normalizePiPackageSource(raw: string): string {
+  if (typeof raw !== "string") {
+    throw new PiResourceCompatibilityError("PI_RESOURCE_INVALID", "package source is invalid")
+  }
+  const trimmed = raw.trim()
+  if (trimmed.length === 0 || trimmed.length > 512 || /[\0\r\n\s]/.test(trimmed) || trimmed.startsWith("-")) {
+    throw new PiResourceCompatibilityError("PI_RESOURCE_INVALID", "package source is invalid")
+  }
+  if (trimmed.startsWith("npm:")) {
+    const spec = trimmed.slice(4)
+    if (!SAFE_NPM_SPEC.test(spec)) {
+      throw new PiResourceCompatibilityError("PI_RESOURCE_INVALID", "npm package specifier is invalid")
+    }
+    return `npm:${spec}`
+  }
+  if (trimmed.startsWith("git:")) {
+    const url = trimmed.slice(4)
+    if (!SAFE_GIT_URL.test(url)) {
+      throw new PiResourceCompatibilityError("PI_RESOURCE_INVALID", "git package URL must use https:// or git://")
+    }
+    return `git:${url}`
+  }
+  if (SAFE_GIT_URL.test(trimmed)) return trimmed
+  if (SAFE_NPM_SPEC.test(trimmed)) return `npm:${trimmed}`
+  throw new PiResourceCompatibilityError("PI_RESOURCE_INVALID", "package source must be an npm package name or https/git URL")
+}
+
+/** Install a remote Pi package using the `pi` CLI after explicit user consent. */
+export async function installPiPackage(options: {
+  readonly workspaceRoot: string
+  readonly source: string
+  readonly approvalGranted: boolean
+}): Promise<PiRegistryInstallResult> {
+  if (options.approvalGranted !== true) {
+    throw new PiResourceCompatibilityError("PI_RESOURCE_INVALID", "approvalGranted must be true to install a remote Pi package")
+  }
+  if (typeof options.workspaceRoot !== "string" || !isAbsolute(options.workspaceRoot) || options.workspaceRoot.includes("\0")) {
+    throw new PiResourceCompatibilityError("PI_RESOURCE_INVALID", "workspace root is invalid")
+  }
+  const source = normalizePiPackageSource(options.source)
+  const output = await runPiInstall(options.workspaceRoot, source)
+  const discovered = await discoverPiExtensions(options.workspaceRoot)
+  return { source, output, discovered }
+}
+
+function runPiInstall(cwd: string, source: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const child = spawn("pi", ["install", source], {
+      cwd,
+      stdio: ["ignore", "pipe", "pipe"],
+      env: piInstallEnvironment(process.env),
+      windowsHide: true,
+    })
+    let combined = ""
+    const append = (chunk: Buffer): void => {
+      if (combined.length >= MAX_OUTPUT_CHARS) return
+      combined += chunk.toString("utf8").slice(0, MAX_OUTPUT_CHARS - combined.length)
+    }
+    const timer = setTimeout(() => {
+      child.kill("SIGTERM")
+      reject(new PiResourceCompatibilityError("PI_RESOURCE_NOT_FOUND", `pi install timed out after ${String(INSTALL_TIMEOUT_MS / 1000)}s`))
+    }, INSTALL_TIMEOUT_MS)
+    child.stdout.on("data", append)
+    child.stderr.on("data", append)
+    child.on("error", (error) => {
+      clearTimeout(timer)
+      const code = isRecord(error) && typeof error.code === "string" ? error.code : undefined
+      const hint = code === "ENOENT"
+        ? "The `pi` CLI is not installed or not on PATH."
+        : error.message || "Could not start the `pi` CLI."
+      reject(new PiResourceCompatibilityError("PI_RESOURCE_NOT_FOUND", hint))
+    })
+    child.on("close", (code) => {
+      clearTimeout(timer)
+      if (code === 0) {
+        resolve(combined.trim())
+      } else {
+        const message = combined.trim() || `pi install exited with code ${String(code ?? "unknown")}`
+        reject(new PiResourceCompatibilityError("PI_RESOURCE_INVALID", message.slice(0, 1_024)))
+      }
+    })
+  })
+}
+
+function piInstallEnvironment(source: NodeJS.ProcessEnv): Record<string, string> {
+  const result: Record<string, string> = {}
+  for (const key of PI_INSTALL_ENV_KEYS) {
+    const value = source[key]
+    if (typeof value === "string" && value.length > 0 && value.length <= 4_096 && !value.includes("\0")) result[key] = value
+  }
+  return result
+}

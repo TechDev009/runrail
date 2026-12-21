@@ -24,7 +24,7 @@ silently turn arbitrary Pi JavaScript into a trusted Runrail plugin.
 | `prompts` | Discover declared files; callers may map them to prompt templates. | adapter | Caller session |
 | `themes` | Discover declared files; a caller-owned UI may validate and load them. | adapter | Caller UI |
 | `extensions` | Inspect without execution by default; explicit compatible files may activate through `PiExtensionHost`. | adapter | Explicit caller approval and trusted capability policy |
-| Pi package registry/fetch | No implicit network access. | caller-owned | Caller source resolver |
+| Pi package registry/fetch | Search bounded npm metadata; install npm or Git packages through the local Pi CLI after explicit approval. | adapter | Explicit user approval and local Pi CLI |
 | Pi provider/account packages | Use `runrail pi` for Pi-owned behavior or provide a Runrail provider adapter. | pass-through or adapter | Pi or caller provider pack |
 | Pi RPC/JSONL package behavior | Use the strict harness/provider contracts when the package emits a supported machine protocol. | adapter | Runrail protocol boundary |
 
@@ -32,9 +32,12 @@ The compatibility target is Pi `1.10.0`. A Pi release change requires a new
 compatibility matrix revision and fixture corpus; it cannot silently broaden
 the adapter.
 
-## Safe inspection
+## Inspection and installation
 
-The public API is intentionally read-only at the Pi boundary:
+Inspection and discovery do not execute package code. Registry search reads bounded public npm
+metadata. Installing a package is a separate network-enabled write through the local Pi CLI and
+requires explicit approval. Package installation may run code with the user's local process
+permissions; Runrail does not provide a hostile-code sandbox.
 
 ```ts
 import { PiResourceAdapter } from "runrail"

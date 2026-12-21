@@ -13,6 +13,8 @@ All notable changes to Runrail will be documented here.
   the Pi compatibility target to 1.10.0.
 - Add read-only Pi package migration plans and a bounded Pi extension host status
   RPC for desktop clients.
+- Add bounded public npm package search and explicit Pi CLI package installation
+  through the native control RPC.
 - Update session, CLI, and Codex app-server bridge integration.
 
 ## [0.6.0] - 2026-12-19
