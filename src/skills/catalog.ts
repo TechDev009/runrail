@@ -85,7 +85,9 @@ export function skillCatalogJsonUrlFor(source: SkillCatalogSource): string {
   if (host === "github.com" && parts.length >= 2) {
     return `https://raw.githubusercontent.com/${parts[0]}/${parts[1]}/${encodeURIComponent(source.ref)}/catalog.json`
   }
-  return `${url.replace(/\/+$/, "")}/catalog.json`
+  let base = url
+  while (base.endsWith("/")) base = base.slice(0, -1)
+  return `${base}/catalog.json`
 }
 
 export async function listSkillCatalogs(configPath = defaultSkillCatalogsFile()): Promise<readonly SkillCatalogSource[]> {

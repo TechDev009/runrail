@@ -70,14 +70,17 @@ export function validateMcpRegistryUrl(raw: string): string {
 /** Converts a registry identifier like `io.github.org/my-server` into a valid `MCP_SERVER_NAME`. */
 export function deriveMcpServerName(raw: string): string {
   const tail = raw.split("/").filter(Boolean).at(-1) ?? raw
-  let slug = tail
-    .toLowerCase()
-    .replace(/[^a-z0-9_-]+/g, "-")
-    .replace(/^[-_]+|[-_]+$/g, "")
+  let slug = tail.toLowerCase().replace(/[^a-z0-9_-]+/g, "-")
+  let start = 0
+  let end = slug.length
+  while (start < end && (slug[start] === "-" || slug[start] === "_")) start += 1
+  while (end > start && (slug[end - 1] === "-" || slug[end - 1] === "_")) end -= 1
+  slug = slug.slice(start, end)
   if (slug.length === 0 || !/^[a-z]/.test(slug)) {
     slug = `mcp-${slug}`.replace(/[^a-z0-9_-]+/g, "-")
   }
-  const bounded = slug.slice(0, 32).replace(/[-_]+$/g, "")
+  let bounded = slug.slice(0, 32)
+  while (bounded.endsWith("-") || bounded.endsWith("_")) bounded = bounded.slice(0, -1)
   return MCP_SERVER_NAME.test(bounded) ? bounded : "mcp-server"
 }
 

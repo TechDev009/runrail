@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process"
 import { createHash } from "node:crypto"
-import { lstat, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises"
+import { constants, type Stats } from "node:fs"
+import { lstat, mkdir, mkdtemp, open, readdir, readFile, rm, writeFile } from "node:fs/promises"
 import { homedir, tmpdir } from "node:os"
 import { dirname, join, relative, sep } from "node:path"
 import { promisify } from "node:util"
@@ -214,11 +215,12 @@ async function collectSkillFiles(rootDir: string): Promise<readonly CollectedFil
         if (info.size > MAX_FILE_BYTES) {
           throw new SkillInstallError("SKILL_INVALID_SOURCE", `Skill file '${rel}' exceeds 2 MiB limit`)
         }
-        totalBytes += info.size
+        const bytes = await readSkillFile(fullPath, rel, info)
+        totalBytes += bytes.byteLength
         if (totalBytes > MAX_TOTAL_BYTES) {
           throw new SkillInstallError("SKILL_INVALID_SOURCE", "Skill pack exceeds 8 MiB total size limit")
         }
-        collected.push({ relPath: rel, bytes: await readFile(fullPath) })
+        collected.push({ relPath: rel, bytes })
       }
     }
   }
@@ -230,6 +232,34 @@ async function collectSkillFiles(rootDir: string): Promise<readonly CollectedFil
   await walk(rootDir)
   collected.sort((a, b) => a.relPath.localeCompare(b.relPath))
   return collected
+}
+
+async function readSkillFile(path: string, relativePath: string, expected: Stats): Promise<Buffer> {
+  let handle: Awaited<ReturnType<typeof open>> | undefined
+  try {
+    handle = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
+    const opened = await handle.stat()
+    if (!opened.isFile() || opened.dev !== expected.dev || opened.ino !== expected.ino) {
+      throw new SkillInstallError("SKILL_SECURITY_VIOLATION", `Skill file '${relativePath}' changed while opening`)
+    }
+    if (opened.size > MAX_FILE_BYTES) {
+      throw new SkillInstallError("SKILL_INVALID_SOURCE", `Skill file '${relativePath}' exceeds 2 MiB limit`)
+    }
+    const bytes = await handle.readFile()
+    if (bytes.byteLength > MAX_FILE_BYTES) {
+      throw new SkillInstallError("SKILL_INVALID_SOURCE", `Skill file '${relativePath}' exceeds 2 MiB limit`)
+    }
+    const current = await lstat(path)
+    if (!current.isFile() || current.isSymbolicLink() || current.dev !== opened.dev || current.ino !== opened.ino) {
+      throw new SkillInstallError("SKILL_SECURITY_VIOLATION", `Skill file '${relativePath}' changed while reading`)
+    }
+    return bytes
+  } catch (error) {
+    if (error instanceof SkillInstallError) throw error
+    throw new SkillInstallError("SKILL_SECURITY_VIOLATION", `Skill file '${relativePath}' could not be read safely`)
+  } finally {
+    await handle?.close()
+  }
 }
 
 function computeContentHash(files: readonly CollectedFile[]): string {

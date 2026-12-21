@@ -10,6 +10,7 @@ import {
   searchSkillCatalogs,
   SkillCatalogError,
   SkillInstallError,
+  skillCatalogJsonUrlFor,
   uninstallSkillPack,
 } from "../../src/skills/index.ts"
 import { DEFAULT_MCP_REGISTRY_URL } from "../../src/mcp/index.ts"
@@ -69,6 +70,11 @@ describe("Skills Marketplace", () => {
 
     expect(await removeSkillCatalog(added.id, configPath)).toBe(true)
     expect(await listSkillCatalogs(configPath)).toHaveLength(0)
+  })
+
+  test("normalizes catalog URLs with long trailing slash runs", () => {
+    const source = { id: "catalog", name: "Catalog", url: `https://example.com/skills${"/".repeat(50_000)}`, ref: "main", builtIn: false as const }
+    expect(skillCatalogJsonUrlFor(source)).toBe("https://example.com/skills/catalog.json")
   })
 
   test("installs local skill pack, computes hash, flags scripts, and uninstalls cleanly", async () => {

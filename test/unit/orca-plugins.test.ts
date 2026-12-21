@@ -161,6 +161,9 @@ describe("Orca catalogs", () => {
     expect(added.builtIn).toBe(false)
     expect((await listOrcaCatalogs(configPath)).some((c) => c.id === added.id)).toBe(true)
 
+    const longName = await addOrcaCatalog({ name: `safe${"-".repeat(50_000)}`, url: new URL("/acme/long-name.json", DEFAULT_ORCA_CATALOGS[0]!.url).toString() }, configPath)
+    expect(longName.id).toBe("safe")
+
     await expect(removeOrcaCatalog(DEFAULT_ORCA_CATALOGS[0]!.id, configPath)).rejects.toThrow(OrcaPluginError)
 
     const mockFetch = (async () =>
@@ -240,6 +243,26 @@ describe("OrcaPluginStore, adapters, and Tier 2 host bridge", () => {
     await expect(store.setEnabled({ id: "../../outside", enabled: false })).rejects.toThrow(OrcaPluginError)
   })
 
+  test("refuses a symlinked installed state without following or replacing its target", async () => {
+    const root = await makeTempDir("runrail-orca-state-link-")
+    const workspace = join(root, "workspace")
+    const userRoot = join(root, "user-orca")
+    const pluginSrc = await createSamplePluginDir(root)
+    const store = new OrcaPluginStore({ workspaceRoot: workspace, userRoot })
+    await store.install({ source: { kind: "local", path: pluginSrc }, approvalGranted: true })
+
+    const outsideState = join(root, "outside-state.json")
+    const original = JSON.stringify({ version: 1, plugins: {}, settings: {} })
+    await writeFile(outsideState, original, "utf8")
+    const installedState = join(store.projectRoot, "installed.json")
+    await rm(installedState)
+    await symlink(outsideState, installedState)
+
+    await expect(store.list()).rejects.toMatchObject({ code: "ORCA_PLUGIN_PATH_INVALID" })
+    await expect(store.install({ source: { kind: "local", path: pluginSrc }, approvalGranted: true })).rejects.toMatchObject({ code: "ORCA_PLUGIN_PATH_INVALID" })
+    expect(await readFile(outsideState, "utf8")).toBe(original)
+  })
+
   test("installs local plugin, computes hash, enforces approvals, rejects symlinks, and serves adapters + host bridge", async () => {
     const root = await makeTempDir("runrail-orca-store-")
     const workspace = join(root, "workspace")
@@ -283,6 +306,12 @@ describe("OrcaPluginStore, adapters, and Tier 2 host bridge", () => {
     const themeAsset = await store.readAsset("acme-orca-kit", "themes/acme-dark.json")
     expect(themeAsset.content).toContain("#0d1117")
     await expect(store.readAsset("acme-orca-kit", "../installed.json")).rejects.toThrow(OrcaPluginError)
+    const outsideAsset = join(root, "outside-theme.json")
+    await writeFile(outsideAsset, "outside content", "utf8")
+    const themePath = join(installed.dir, "themes/acme-dark.json")
+    await rm(themePath)
+    await symlink(outsideAsset, themePath)
+    await expect(store.readAsset("acme-orca-kit", "themes/acme-dark.json")).rejects.toThrow(OrcaPluginError)
 
     // Panel load
     const panel = await store.loadPanelHtml("acme-orca-kit", "notes")

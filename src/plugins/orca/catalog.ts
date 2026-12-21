@@ -353,8 +353,14 @@ async function writeCustomCatalogs(configPath: string, catalogs: readonly OrcaCa
 }
 
 function deriveCatalogId(url: string, name?: string): string {
-  const base = name?.trim() || new URL(url).pathname.replace(/^\/+|\.git$|\/+$/g, "").replace(/\//g, "-")
-  const slug = base.toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 64)
+  let path = new URL(url).pathname
+  while (path.startsWith("/")) path = path.slice(1)
+  if (path.endsWith(".git")) path = path.slice(0, -4)
+  while (path.endsWith("/")) path = path.slice(0, -1)
+  const base = name?.trim() || path.replaceAll("/", "-")
+  let slug = base.toLowerCase().replace(/[^a-z0-9._-]+/g, "-").slice(0, 64)
+  while (slug.startsWith("-")) slug = slug.slice(1)
+  while (slug.endsWith("-")) slug = slug.slice(0, -1)
   return slug.length > 0 ? slug : "custom-catalog"
 }
 

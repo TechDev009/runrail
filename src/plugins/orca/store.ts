@@ -1,5 +1,6 @@
-import { createHash } from "node:crypto"
-import { cp, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises"
+import { createHash, randomUUID } from "node:crypto"
+import { constants } from "node:fs"
+import { cp, lstat, mkdir, mkdtemp, open, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises"
 import { homedir, tmpdir } from "node:os"
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import {
@@ -427,18 +428,12 @@ export class OrcaPluginStore {
     if (targetReal !== rootReal && !targetReal.startsWith(`${rootReal}${sep}`)) {
       throw new OrcaPluginError("ORCA_PLUGIN_PATH_INVALID", "asset path escapes plugin directory")
     }
-    const info = await stat(targetReal)
-    if (!info.isFile()) {
-      throw new OrcaPluginError("ORCA_PLUGIN_PATH_INVALID", "asset path must point to a file")
-    }
-    if (info.size > MAX_ASSET_BYTES) {
-      throw new OrcaPluginError("ORCA_PLUGIN_LIMIT", "asset exceeds 2 MiB size limit")
-    }
-    const content = await readFile(targetReal, "utf8")
+    const bytes = await readBoundedRegularFile(targetReal, MAX_ASSET_BYTES, "asset")
+    const content = bytes.toString("utf8")
     return Object.freeze({
       pluginId: plugin.id,
       path: cleanRel,
-      bytes: Buffer.byteLength(content, "utf8"),
+      bytes: bytes.byteLength,
       mediaType: mediaTypeForPath(cleanRel),
       content,
     })
@@ -649,9 +644,16 @@ export class OrcaPluginStore {
       throw new OrcaPluginError("ORCA_PLUGIN_LIMIT", "installed plugin state exceeds 2 MiB limit")
     }
 
+    let bytes: Buffer
+    try {
+      bytes = await readBoundedRegularFile(file, MAX_SCOPE_STATE_BYTES, "installed plugin state")
+    } catch (error) {
+      if (error instanceof OrcaPluginError) throw error
+      throw new OrcaPluginError("ORCA_PLUGIN_PATH_INVALID", "installed plugin state changed while being read")
+    }
     let parsed: unknown
     try {
-      parsed = JSON.parse(await readFile(file, "utf8")) as unknown
+      parsed = JSON.parse(bytes.toString("utf8")) as unknown
     } catch {
       throw new OrcaPluginError("ORCA_PLUGIN_INVALID", "installed plugin state contains invalid JSON")
     }
@@ -705,6 +707,10 @@ export class OrcaPluginStore {
   private async writeScopeState(scope: "project" | "user", state: PersistedScopeState): Promise<void> {
     const root = this.scopeRoot(scope)
     await mkdir(root, { recursive: true, mode: 0o700 })
+    const rootInfo = await lstat(root)
+    if (!rootInfo.isDirectory() || rootInfo.isSymbolicLink()) {
+      throw new OrcaPluginError("ORCA_PLUGIN_PATH_INVALID", "installed plugin state directory must be a regular directory")
+    }
     const file = join(root, "installed.json")
     try {
       const info = await lstat(file)
@@ -718,7 +724,14 @@ export class OrcaPluginStore {
     if (Buffer.byteLength(serialized, "utf8") > MAX_SCOPE_STATE_BYTES) {
       throw new OrcaPluginError("ORCA_PLUGIN_LIMIT", "installed plugin state exceeds 2 MiB limit")
     }
-    await writeFile(file, serialized, { encoding: "utf8", mode: 0o600 })
+    const temporary = join(root, `.installed-${randomUUID()}.tmp`)
+    try {
+      await writeFile(temporary, serialized, { encoding: "utf8", mode: 0o600, flag: "wx" })
+      // Rename replaces the directory entry atomically and never follows a symlink at the target.
+      await rename(temporary, file)
+    } finally {
+      await rm(temporary, { force: true })
+    }
   }
 
   private async clonePinnedGit(url: string, targetDir: string, ref?: string, commit?: string): Promise<void> {
@@ -858,6 +871,41 @@ function isSafePluginId(value: unknown): value is string {
 
 function isNotFoundError(error: unknown): boolean {
   return isRecord(error) && error.code === "ENOENT"
+}
+
+async function readBoundedRegularFile(path: string, maxBytes: number, label: string): Promise<Buffer> {
+  let handle: Awaited<ReturnType<typeof open>> | undefined
+  try {
+    const before = await lstat(path)
+    if (!before.isFile() || before.isSymbolicLink()) {
+      throw new OrcaPluginError("ORCA_PLUGIN_PATH_INVALID", `${label} must be a regular file`)
+    }
+    if (before.size > maxBytes) {
+      throw new OrcaPluginError("ORCA_PLUGIN_LIMIT", `${label} exceeds its size limit`)
+    }
+    handle = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
+    const opened = await handle.stat()
+    if (!opened.isFile() || opened.dev !== before.dev || opened.ino !== before.ino) {
+      throw new OrcaPluginError("ORCA_PLUGIN_PATH_INVALID", `${label} changed while being opened`)
+    }
+    if (opened.size > maxBytes) {
+      throw new OrcaPluginError("ORCA_PLUGIN_LIMIT", `${label} exceeds its size limit`)
+    }
+    const bytes = await handle.readFile()
+    if (bytes.byteLength > maxBytes) {
+      throw new OrcaPluginError("ORCA_PLUGIN_LIMIT", `${label} exceeds its size limit`)
+    }
+    const after = await lstat(path)
+    if (!after.isFile() || after.isSymbolicLink() || after.dev !== opened.dev || after.ino !== opened.ino) {
+      throw new OrcaPluginError("ORCA_PLUGIN_PATH_INVALID", `${label} changed while being read`)
+    }
+    return bytes
+  } catch (error) {
+    if (error instanceof OrcaPluginError) throw error
+    throw new OrcaPluginError("ORCA_PLUGIN_PATH_INVALID", `${label} could not be read safely`)
+  } finally {
+    await handle?.close()
+  }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

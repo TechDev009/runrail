@@ -36,6 +36,7 @@ describe("MCP Registry", () => {
     expect(deriveMcpServerName("io.github.modelcontextprotocol/filesystem")).toBe("filesystem")
     expect(deriveMcpServerName("org.example/My_Server.v2!")).toBe("my_server-v2")
     expect(deriveMcpServerName("123-numeric")).toBe("mcp-123-numeric")
+    expect(deriveMcpServerName(`server${"-".repeat(50_000)}`)).toBe("server")
   })
 
   test("normalizes official v0 registry responses (http remote + stdio packages)", async () => {
