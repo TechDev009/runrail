@@ -1,6 +1,6 @@
 # Provider compatibility matrix
 
-This is the provider ownership contract for the Pi `0.84.1` target. Native
+This is the provider ownership contract for the Pi `1.10.0` target. Native
 adapter means Runrail owns a provider-neutral protocol adapter and has a
 deterministic fixture. Caller-owned means Runrail exposes a bounded seam but
 does not own credentials, cloud identity, subscriptions, tenancy, or the live

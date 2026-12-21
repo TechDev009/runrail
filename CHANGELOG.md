@@ -9,6 +9,10 @@ All notable changes to Runrail will be documented here.
 - Add account-wide and remote GitHub issue search via `git.issue.search` on the
   system/app-wide engine, reusing `gh` GraphQL search and validation helpers.
 - Add MCP relay and Pi integration support with unit test coverage.
+- Pin the public `@nifrajs/*` packages and Nifra starter to 5.20.0, and update
+  the Pi compatibility target to 1.10.0.
+- Add read-only Pi package migration plans and a bounded Pi extension host status
+  RPC for desktop clients.
 - Update session, CLI, and Codex app-server bridge integration.
 
 ## [0.6.0] - 2026-12-19

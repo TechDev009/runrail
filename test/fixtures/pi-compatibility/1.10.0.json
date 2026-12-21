@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "piVersion": "0.84.1",
+  "piVersion": "1.10.0",
   "fixtures": [
     { "id": "pi-cli-help", "featureId": "cli.options", "surface": "cli", "outcome": "pass", "exitCode": 0, "argv": ["--help"] },
     { "id": "pi-interactive-editor", "featureId": "interactive.editor", "surface": "interactive", "outcome": "pass", "exitCode": 0, "argv": ["--interactive"] },

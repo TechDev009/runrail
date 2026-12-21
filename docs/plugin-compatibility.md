@@ -28,7 +28,7 @@ silently turn arbitrary Pi JavaScript into a trusted Runrail plugin.
 | Pi provider/account packages | Use `runrail pi` for Pi-owned behavior or provide a Runrail provider adapter. | pass-through or adapter | Pi or caller provider pack |
 | Pi RPC/JSONL package behavior | Use the strict harness/provider contracts when the package emits a supported machine protocol. | adapter | Runrail protocol boundary |
 
-The compatibility target is Pi `0.84.1`. A Pi release change requires a new
+The compatibility target is Pi `1.10.0`. A Pi release change requires a new
 compatibility matrix revision and fixture corpus; it cannot silently broaden
 the adapter.
 

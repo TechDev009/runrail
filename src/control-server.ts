@@ -71,6 +71,7 @@ import { BotStore } from "./bots/store.ts"
 import type { TurnCheckpoints } from "./checkpoints/turns.ts"
 import { CodeHostError, CodeHostStore, GitError, GitWorkspace, ThreadWorktrees, knownHostService, outsideWorkTree, parseBranchName, parseCodeHost, parseGitService, parseRemoteName, parseWorktreeId, type GitRemote } from "./git/index.ts"
 import { createPiMigrationPlan, PiResourceAdapter } from "./plugins/pi/index.ts"
+import { discoverPiExtensions } from "./plugins/pi/extensions.ts"
 import { failedChecksWithCli, listTeamsWithCli, mergePullRequestWithCli, postReviewWithCli, pullRequestDiffWithCli, REVIEW_QUERY_MAX_CHARS, REVIEW_SEARCH_MAX, searchIssuesWithCli, searchPullRequestsWithCli, viewPullRequestWithCli, type ReviewComment, type ReviewTeam } from "./git/github-reviews.ts"
 import { GITHUB_CLI_MAX_ASSIGNEES, GITHUB_CLI_MAX_ISSUES, GITHUB_CLI_MAX_LABELS, GITHUB_CLI_MAX_PULL_REQUESTS, GitHubCliError, commentIssueWithCli, createIssueWithCli, createPullRequestWithCli, editIssueWithCli, issueWithCli, listAssigneesWithCli, listIssuesWithCli, listLabelsWithCli, runGitHubCli, gitHubCliLogin, listPullRequestsWithCli, pullRequestFromRest, pullRequestsForBranchWithCli, setIssueStateWithCli } from "./git/github-cli.ts"
 import { AccountError, ConnectionSettingsError, hasToolConnectionKey, toolConnectionAccount, toolConnectionHome, type ConnectionEntry, connectionDestination, connectionPresetId, detectShellConnections, findImportableConnections, redactAccount, parseAccountRecord, resolveConnection, type AccountAuthMode, type AccountRecord, type ResolvedConnection, type ToolConnection } from "./accounts/index.ts"
@@ -2156,6 +2157,65 @@ async function dispatch(
       } catch (error) {
         throw new ControlRpcError("CONTROL_INVALID_INPUT", 400, error instanceof Error ? error.message : "Could not plan Pi package migration")
       }
+    }
+    case "plugin.pi.status": {
+      const discovered = await discoverPiExtensions(controller.session.policy.root)
+      const host = controller.session.piExtensions
+      if (host === undefined) {
+        return { available: false, discovered, extensions: [], commands: [], shortcuts: [], tools: [], providers: [], renderers: [], uiContributions: 0, entriesCount: 0 }
+      }
+      const snapshot = host.snapshot()
+      const ui = host.uiSnapshot()
+      return {
+        available: true,
+        revision: host.currentRevision,
+        discovered,
+        extensions: host.extensions.map((extension) => ({ id: extension.id, path: extension.path, active: extension.active })),
+        commands: snapshot.commands.map((command) => ({ name: command.name })),
+        shortcuts: host.hotkeyRegistry.list().map((binding) => ({ key: binding.key })),
+        tools: snapshot.tools.map((tool) => ({
+          name: tool.name,
+          active: host.isToolActive(tool.name),
+        })),
+        providers: host.providerRegistrationsSnapshot().map((provider) => ({
+          name: provider.name,
+          hasAdapter: provider.adapter !== undefined,
+        })),
+        renderers: host.rendererSnapshot().map((renderer) => ({ id: renderer.id, kind: renderer.kind })),
+        uiContributions: snapshot.ui.length,
+        ui: {
+          ...(ui.title === undefined ? {} : { title: ui.title }),
+          ...(ui.theme === undefined ? {} : { theme: ui.theme }),
+          ...(ui.workingMessage === undefined ? {} : { workingMessage: ui.workingMessage }),
+          ...(ui.header === undefined ? {} : { header: ui.header }),
+        },
+        entriesCount: host.entriesSnapshot().length,
+      }
+    }
+    case "plugin.pi.activate": {
+      const host = controller.session.piExtensions
+      if (host === undefined) throw new ControlRpcError("CONTROL_CAPABILITY_UNAVAILABLE", 409, "Pi extensions require the native backend")
+      ensureControllerIdle(controller)
+      const path = requireString(params.path, "path")
+      if (optionalBoolean(params.approvalGranted) !== true) throw new ControlRpcError("CONTROL_INVALID_INPUT", 400, "approvalGranted must be true to activate a Pi extension")
+      const extension = await host.activate(path, { approvalGranted: true })
+      return { extension: { id: extension.id, path: extension.path, active: extension.active }, extensions: host.extensions.map((ext) => ({ id: ext.id, path: ext.path, active: ext.active })), revision: host.currentRevision }
+    }
+    case "plugin.pi.deactivate": {
+      const host = controller.session.piExtensions
+      if (host === undefined) throw new ControlRpcError("CONTROL_CAPABILITY_UNAVAILABLE", 409, "Pi extensions require the native backend")
+      ensureControllerIdle(controller)
+      const id = requireString(params.id, "id")
+      const deactivated = await host.deactivate(id)
+      return { deactivated, extensions: host.extensions.map((ext) => ({ id: ext.id, path: ext.path, active: ext.active })), revision: host.currentRevision }
+    }
+    case "plugin.pi.reload": {
+      const host = controller.session.piExtensions
+      if (host === undefined) throw new ControlRpcError("CONTROL_CAPABILITY_UNAVAILABLE", 409, "Pi extensions require the native backend")
+      ensureControllerIdle(controller)
+      if (optionalBoolean(params.approvalGranted) !== true) throw new ControlRpcError("CONTROL_INVALID_INPUT", 400, "approvalGranted must be true to reload Pi extensions")
+      await host.reload()
+      return { extensions: host.extensions.map((ext) => ({ id: ext.id, path: ext.path, active: ext.active })), revision: host.currentRevision }
     }
     default:
       throw new ControlRpcError("CONTROL_UNKNOWN_METHOD", 400, `unknown control method '${method}'`)

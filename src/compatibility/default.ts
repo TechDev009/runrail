@@ -1,11 +1,11 @@
 import { RUNRAIL_VERSION } from "../version.ts"
 import { parsePiCompatibilityMatrix, type PiCompatibilityMatrix } from "./matrix.ts"
 
-/** The locked feature inventory for the Pi 0.84.1 compatibility target. */
+/** The locked feature inventory for the Pi 1.10.0 compatibility target. */
 export function createDefaultPiCompatibilityMatrix(): PiCompatibilityMatrix {
   return parsePiCompatibilityMatrix({
     schemaVersion: 1,
-    piVersion: "0.84.1",
+    piVersion: "1.10.0",
     runrailVersion: RUNRAIL_VERSION,
     features: [
       feature("cli.options", "CLI options", "cli", "pass-through", "pi.cli", "pi-cli-help", "Pi owns argument parsing and credentials", "verified", "Pi remains the transparent escape hatch"),

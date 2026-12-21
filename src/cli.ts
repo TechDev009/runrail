@@ -1071,7 +1071,7 @@ export async function runRunrail(options: RunrailRunOptions): Promise<RunrailRun
 
 async function createCliPiExtensionHost(options: CliOptions): Promise<PiExtensionHost | undefined> {
   const paths = options.piExtensionPaths ?? []
-  if (paths.length === 0) return undefined
+  if (paths.length === 0 && !(options.command === "control" && options.backend === "native")) return undefined
   const host = createPiExtensionHost({
     cwd: options.cwd,
     trustedCapabilities: options.piExtensionCapabilities ?? [],

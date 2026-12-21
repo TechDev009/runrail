@@ -72,9 +72,9 @@ describe("Nifra's MCP server", () => {
     expect(await mcpStatus(nifraProject, { nifra: false })).toEqual([])
   })
 
-  test("a server the behavior file names `nifra` is used instead", async () => {
+  test("a disabled behavior-file server named `nifra` suppresses auto-detection without starting", async () => {
     const status = await mcpStatus(nifraProject, {}, { mcp: { servers: [{ name: "nifra", command: "/nonexistent/nifra", enabled: false }] } })
-    expect(status).toEqual([{ name: "nifra", state: "off", tools: 0 }])
+    expect(status).toEqual([])
   })
 })
 

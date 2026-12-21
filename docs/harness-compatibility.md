@@ -12,8 +12,8 @@ The current rows are:
 
 | Harness | Current boundary | Runtime | Protocol | Status |
 | --- | --- | --- | --- | --- |
-| Native Runrail | Native | Runrail 0.5.x | `native.sessions` | Verified |
-| Pi | Pass-through | Pi 0.84.1 target | `pi.cli` | Verified |
+| Native Runrail | Native | Runrail 0.7.0 | `native.sessions` | Verified |
+| Pi | Pass-through | Pi 1.10.0 target | `pi.cli` | Verified |
 | Codex | Adapter | Caller-installed | `codex.exec.json` | Verified for bounded events |
 | Codex app-server | Adapter | Codex 0.155.1 | `codex.app-server.v2` | Live-verified for the certified lifecycle |
 | Claude Code | Adapter | Caller-installed | `claude.stream-json` | Verified for bounded events |

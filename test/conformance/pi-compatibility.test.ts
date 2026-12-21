@@ -12,7 +12,7 @@ import {
 } from "../../src/compatibility/index.ts"
 import { runPiExecutableProbes } from "../../src/compatibility/index.ts"
 
-const fixturePath = resolve(import.meta.dir, "../fixtures/pi-compatibility/0.84.1.json")
+const fixturePath = resolve(import.meta.dir, "../fixtures/pi-compatibility/1.10.0.json")
 const executablePath = resolve(import.meta.dir, "../fixtures/pi-compatibility/probe.ts")
 
 test("the pinned Pi matrix has explicit, bounded coverage", async () => {
@@ -21,7 +21,7 @@ test("the pinned Pi matrix has explicit, bounded coverage", async () => {
   const summary = summarizePiCompatibilityMatrix(matrix)
 
   expect(matrix.schemaVersion).toBe(PI_COMPATIBILITY_MATRIX_VERSION)
-  expect(matrix.piVersion).toBe("0.84.1")
+  expect(matrix.piVersion).toBe("1.10.0")
   expect(summary.total).toBeGreaterThanOrEqual(20)
   expect(summary.gaps).toEqual([])
   expect(summary.nativeVerified).toBeGreaterThan(0)
@@ -37,7 +37,7 @@ test("the checked-in fixture corpus parses without accepting payload-bearing fie
   const text = await readFile(fixturePath, "utf8")
   const fixture = parsePiCompatibilityFixtureCorpus(text)
 
-  expect(fixture.piVersion).toBe("0.84.1")
+  expect(fixture.piVersion).toBe("1.10.0")
   expect(fixture.fixtures.find((entry) => entry.id === "pi-rpc-refusal")).toMatchObject({
     outcome: "refused",
     refusalCode: "PI_UNSUPPORTED_PROTOCOL",

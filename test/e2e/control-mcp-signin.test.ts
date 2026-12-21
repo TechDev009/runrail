@@ -89,7 +89,7 @@ test("an MCP server that wants a sign-in: refused until signed in through the co
   }
   expect(state).toBe("done")
   expect((await rpc(running, "auth.mcp.list")).body.result).toEqual({ servers: [{ url: mock.mcpUrl, signedIn: true, updatedAt: expect.any(Number) }] })
-  expect((await rpc(running, "mcp.check", { name: "docs" })).body.result).toEqual({ name: "docs", state: "ready", tools: 1 })
+  expect((await rpc(running, "mcp.check", { name: "docs" })).body.result).toEqual({ name: "docs", state: "ready", tools: 1, toolDetails: [{ name: "search" }] })
   expect((await rpc(running, "account.list")).body.result).not.toContainEqual(expect.objectContaining({ accountId: snapshot.accountId }))
 
   // Tokens live in the vault's files only.
@@ -121,7 +121,7 @@ test("a server whose authorization server registers no apps signs in with the pe
 
   expect(await finish(running, mock, await rpc(running, "auth.mcp.start", { url: mock.mcpUrl, name: "docs" }))).toBe("done")
   expect(mock.seen.token.at(-1)).toMatchObject({ client_id: PRESET_APP.id, client_secret: PRESET_APP.secret })
-  expect((await rpc(running, "mcp.check", { name: "docs" })).body.result).toEqual({ name: "docs", state: "ready", tools: 1 })
+  expect((await rpc(running, "mcp.check", { name: "docs" })).body.result).toEqual({ name: "docs", state: "ready", tools: 1, toolDetails: [{ name: "search" }] })
   expect((await rpc(running, "auth.mcp.client.clear", { url: mock.mcpUrl })).body.result).toEqual({ url: mock.mcpUrl, removed: true })
   expect((await rpc(running, "auth.mcp.list")).body.result).toEqual({ servers: [{ url: mock.mcpUrl, signedIn: true, updatedAt: expect.any(Number) }] })
 })
