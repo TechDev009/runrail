@@ -1,3 +1,4 @@
+import { isAbsolute } from "node:path"
 import { ConnectionDirectory, FileAccountStore, FileConnectionSettingsStore, EnvironmentCredentialBroker, InMemoryConnectionSettingsStore, createAccountCredentialResolver, type AccountStore, type ConnectionSettingsStore, type CredentialBroker } from "./accounts/index.ts"
 import { SignInManager, VaultCredentialBroker, credentialRefreshersFor, defaultSignInFlows, type CredentialRefresher, type CredentialVault, type SignInFlow } from "./auth/index.ts"
 import { FileNativeCommandLedger, FileNativeEventJournal, FileNativeTaskStore, createNativeTaskKernel, openNativeTaskController, type NativeTaskController, type NativeTaskKernel, type NativeTaskStore } from "./task/index.ts"
@@ -126,6 +127,6 @@ export async function nativeTaskController(
 }
 
 function absoluteRoot(value: string): string {
-  if (typeof value !== "string" || value.length === 0 || value.length > 4_096 || !value.startsWith("/")) throw new NativeContractError("NATIVE_INVALID", "native state root is invalid")
+  if (typeof value !== "string" || value.length === 0 || value.length > 4_096 || !isAbsolute(value)) throw new NativeContractError("NATIVE_INVALID", "native state root is invalid")
   return value.replace(/\/+$/, "") || "/"
 }

@@ -21,6 +21,8 @@ All notable changes to Runrail will be documented here.
   host bridge for storage, settings, workspace reads, and sandboxed panels.
 - Add bounded MCP Registry discovery and install flows, a curated skills catalog
   with verified installs, and load installed MCP servers when native sessions start.
+- Accept Windows absolute paths for native state, account, sign-in, MCP OAuth,
+  task, and share storage roots.
 - Update session, CLI, and Codex app-server bridge integration.
 
 ## [0.6.0] - 2026-12-19

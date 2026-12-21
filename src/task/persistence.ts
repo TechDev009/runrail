@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto"
 import { appendFileSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs"
-import { join } from "node:path"
+import { isAbsolute, join } from "node:path"
 import { NativeContractError, boundedNativeId, boundedNativeText } from "../native/errors.ts"
 import { nativeCommandFingerprint, parseNativeCommandResult, type NativeCommand, type NativeCommandLedger, type NativeCommandOwner, type NativeCommandResult } from "../native/commands.ts"
 import { parseNativeEvent, type NativeEvent, type NativeEventInput, type NativeEventJournal } from "../native/events.ts"
@@ -245,7 +245,7 @@ export class FileNativeCommandLedger implements NativeCommandLedger {
 
 function absoluteRoot(value: string): string {
   const root = boundedNativeText(value, "native state root", 4_096)
-  if (!root.startsWith("/")) throw new NativeContractError("NATIVE_INVALID", "native state root must be absolute")
+  if (!isAbsolute(root)) throw new NativeContractError("NATIVE_INVALID", "native state root must be absolute")
   return root
 }
 

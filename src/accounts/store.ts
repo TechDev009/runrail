@@ -1,5 +1,5 @@
 import { mkdir, readFile, stat } from "node:fs/promises"
-import { join } from "node:path"
+import { isAbsolute, join } from "node:path"
 import { FileLockError, withFileLock } from "../auth/lock.ts"
 import { AccountError, InMemoryAccountStore, parseAccountRecord, type AccountRecord, type AccountStore } from "./types.ts"
 import { writeFileAtomic } from "../runtime/atomic-write.ts"
@@ -18,7 +18,7 @@ export class FileAccountStore implements AccountStore {
   private stamp: string | undefined
 
   constructor(options: { readonly root: string; readonly maxAccounts?: number; readonly maxBytes?: number }) {
-    if (typeof options.root !== "string" || options.root.length === 0 || options.root.length > 4_096 || !options.root.startsWith("/")) throw new AccountError("ACCOUNT_INVALID", "account store root is invalid")
+    if (typeof options.root !== "string" || options.root.length === 0 || options.root.length > 4_096 || !isAbsolute(options.root)) throw new AccountError("ACCOUNT_INVALID", "account store root is invalid")
     const maxBytes = options.maxBytes ?? 2 * 1024 * 1024
     if (!Number.isSafeInteger(maxBytes) || maxBytes < 1_024 || maxBytes > 64 * 1024 * 1024) throw new AccountError("ACCOUNT_LIMIT", "account store byte limit is invalid")
     this.root = options.root
