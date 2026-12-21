@@ -876,28 +876,21 @@ function isNotFoundError(error: unknown): boolean {
 async function readBoundedRegularFile(path: string, maxBytes: number, label: string): Promise<Buffer> {
   let handle: Awaited<ReturnType<typeof open>> | undefined
   try {
-    const before = await lstat(path)
-    if (!before.isFile() || before.isSymbolicLink()) {
-      throw new OrcaPluginError("ORCA_PLUGIN_PATH_INVALID", `${label} must be a regular file`)
-    }
-    if (before.size > maxBytes) {
-      throw new OrcaPluginError("ORCA_PLUGIN_LIMIT", `${label} exceeds its size limit`)
-    }
     handle = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
     const opened = await handle.stat()
-    if (!opened.isFile() || opened.dev !== before.dev || opened.ino !== before.ino) {
-      throw new OrcaPluginError("ORCA_PLUGIN_PATH_INVALID", `${label} changed while being opened`)
+    if (!opened.isFile()) {
+      throw new OrcaPluginError("ORCA_PLUGIN_PATH_INVALID", `${label} must be a regular file`)
     }
     if (opened.size > maxBytes) {
       throw new OrcaPluginError("ORCA_PLUGIN_LIMIT", `${label} exceeds its size limit`)
     }
+    const pathInfo = await lstat(path)
+    if (!pathInfo.isFile() || pathInfo.isSymbolicLink() || pathInfo.dev !== opened.dev || pathInfo.ino !== opened.ino) {
+      throw new OrcaPluginError("ORCA_PLUGIN_PATH_INVALID", `${label} changed while being opened`)
+    }
     const bytes = await handle.readFile()
     if (bytes.byteLength > maxBytes) {
       throw new OrcaPluginError("ORCA_PLUGIN_LIMIT", `${label} exceeds its size limit`)
-    }
-    const after = await lstat(path)
-    if (!after.isFile() || after.isSymbolicLink() || after.dev !== opened.dev || after.ino !== opened.ino) {
-      throw new OrcaPluginError("ORCA_PLUGIN_PATH_INVALID", `${label} changed while being read`)
     }
     return bytes
   } catch (error) {
