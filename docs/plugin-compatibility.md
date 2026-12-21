@@ -24,7 +24,7 @@ silently turn arbitrary Pi JavaScript into a trusted Runrail plugin.
 | `prompts` | Discover declared files; callers may map them to prompt templates. | adapter | Caller session |
 | `themes` | Discover declared files; a caller-owned UI may validate and load them. | adapter | Caller UI |
 | `extensions` | Inspect without execution by default; explicit compatible files may activate through `PiExtensionHost`. | adapter | Explicit caller approval and trusted capability policy |
-| Pi package registry/fetch | Search bounded npm metadata; install npm or Git packages through the local Pi CLI after explicit approval. | adapter | Explicit user approval and local Pi CLI |
+| Pi package registry/fetch | Search bounded npm metadata; install npm or Git packages into project Pi settings through the local Pi CLI after explicit approval. | adapter | Explicit user approval and local Pi CLI |
 | Pi provider/account packages | Use `runrail pi` for Pi-owned behavior or provide a Runrail provider adapter. | pass-through or adapter | Pi or caller provider pack |
 | Pi RPC/JSONL package behavior | Use the strict harness/provider contracts when the package emits a supported machine protocol. | adapter | Runrail protocol boundary |
 
@@ -35,9 +35,9 @@ the adapter.
 ## Inspection and installation
 
 Inspection and discovery do not execute package code. Registry search reads bounded public npm
-metadata. Installing a package is a separate network-enabled write through the local Pi CLI and
-requires explicit approval. Package installation may run code with the user's local process
-permissions; Runrail does not provide a hostile-code sandbox.
+metadata. Installing a package is a separate network-enabled write to the selected project's Pi
+settings through the local Pi CLI and requires explicit approval. Package installation may run code
+with the user's local process permissions; Runrail does not provide a hostile-code sandbox.
 
 ```ts
 import { PiResourceAdapter } from "runrail"

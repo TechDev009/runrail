@@ -240,9 +240,10 @@ export async function installPiPackage(options: {
   return { source, output, discovered }
 }
 
+/** Install into project settings so the selected desktop project owns the package. */
 function runPiInstall(cwd: string, source: string): Promise<string> {
   return new Promise((resolve, reject) => {
-    const child = spawn("pi", ["install", source], {
+    const child = spawn("pi", ["install", "-l", source], {
       cwd,
       stdio: ["ignore", "pipe", "pipe"],
       env: piInstallEnvironment(process.env),
