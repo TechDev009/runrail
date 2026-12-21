@@ -19,6 +19,8 @@ All notable changes to Runrail will be documented here.
 - Add Orca plugin catalogs, hash-verified approved installs, bounded plugin state,
   themes and syntaxes, terminal-only harness contributions, and a capability-gated
   host bridge for storage, settings, workspace reads, and sandboxed panels.
+- Add bounded MCP Registry discovery and install flows, a curated skills catalog
+  with verified installs, and load installed MCP servers when native sessions start.
 - Update session, CLI, and Codex app-server bridge integration.
 
 ## [0.6.0] - 2026-12-19
