@@ -46,6 +46,30 @@ import {
   type BackendRegistry,
 } from "./registry.ts"
 
+/** All shipped execution backend identifiers registered by `createDefaultBackendRegistry()`. */
+export type ExecutionBackendName =
+  | "native"
+  | "pi"
+  | "replay"
+  | "codex"
+  | "claude-code"
+  | "copilot"
+  | "opencode"
+  | "gemini"
+  | "goose"
+  | "grok"
+
+/**
+ * Single authoritative switch for Runrail's default execution backend.
+ * Flipping this constant (e.g. `"native"` -> `"pi"`) switches the default
+ * across CLI parsing, session routing, and runtime fallback without touching callers.
+ */
+export const DEFAULT_EXECUTION_BACKEND: ExecutionBackendName = "native"
+
+export function resolveExecutionBackend(explicit?: string): string {
+  return explicit ?? DEFAULT_EXECUTION_BACKEND
+}
+
 const externalCapabilities = Object.freeze(["sessions", "streaming", "tools", "reload", "verification", "repair"])
 
 export interface DefaultBackendFactories {
