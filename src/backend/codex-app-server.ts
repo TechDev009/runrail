@@ -28,6 +28,7 @@ import { vendorSessionEntry, type VendorSessionEntry, type VendorSessionStore } 
 import type { RunrailContextUsageFrame, RunrailLiveSink, RunrailPlanLimitsFrame, RunrailPlanStep, RunrailUsageReading } from "../live/types.ts"
 import { BrowserBridge, BrowserError } from "../browser/bridge.ts"
 import { BROWSER_TOOL_SPECS, browserResultText } from "../browser/tools.ts"
+import type { RelayedMcpTool } from "../mcp/configured.ts"
 import { ThreadsBridge, ThreadsError } from "../threads/bridge.ts"
 import { THREADS_TOOL_SPECS, threadsResultText } from "../threads/tools.ts"
 import { ComputerBridge, ComputerError } from "../computer/bridge.ts"
@@ -97,6 +98,8 @@ export interface CodexAppServerBackendOptions {
   readonly images?: ImageService
   /** Connector actions this thread's role may use without asking, offered as dynamic tools when a thread starts. */
   readonly connectors?: { readonly registry: ConnectorRegistry; readonly tools: readonly GrantedConnectorTool[] }
+  /** Configured MCP tools this thread's role may use without asking, offered as dynamic tools when a thread starts. */
+  readonly mcpRelay?: { readonly tools: readonly RelayedMcpTool[] }
 }
 
 interface PendingRequest {
@@ -289,6 +292,7 @@ export class CodexAppServerBackend implements AgentBackend {
         ...(this.commandOptions.computer === undefined ? [] : COMPUTER_TOOL_SPECS),
         ...(this.commandOptions.images === undefined ? [] : IMAGE_TOOL_SPECS),
         ...(this.commandOptions.connectors?.tools ?? []),
+        ...(this.commandOptions.mcpRelay?.tools ?? []),
       ].map((spec) => ({ type: "function", name: spec.name, description: spec.description, inputSchema: spec.inputSchema }))
       const result = await this.request<Record<string, unknown>>("thread/start", { cwd: session.cwd, ...this.threadParameters(), ...(dynamicTools.length === 0 ? {} : { dynamicTools }) })
       this.noteReviewer(result)
@@ -1159,6 +1163,7 @@ export class CodexAppServerBackend implements AgentBackend {
     const computerSpec = unnamespaced && spec === undefined && threadsSpec === undefined ? COMPUTER_TOOL_SPECS.find((candidate) => candidate.name === input.tool) : undefined
     const imageSpec = unnamespaced && spec === undefined && threadsSpec === undefined && computerSpec === undefined ? IMAGE_TOOL_SPECS.find((candidate) => candidate.name === input.tool) : undefined
     const connectorTool = unnamespaced && spec === undefined && threadsSpec === undefined && computerSpec === undefined && imageSpec === undefined ? this.commandOptions.connectors?.tools.find((candidate) => candidate.name === input.tool) : undefined
+    const mcpRelayTool = unnamespaced && spec === undefined && threadsSpec === undefined && computerSpec === undefined && imageSpec === undefined && connectorTool === undefined ? this.commandOptions.mcpRelay?.tools.find((candidate) => candidate.name === input.tool) : undefined
     const failed = (message: string) => ({ success: false, contentItems: [{ type: "inputText", text: message }] })
     let response: Record<string, unknown>
     if (threadsSpec !== undefined) {
@@ -1210,6 +1215,14 @@ export class CodexAppServerBackend implements AgentBackend {
         response = { success: true, contentItems: [{ type: "inputText", text: JSON.stringify(result ?? null) }] }
       } catch (error) {
         response = failed(error instanceof ConnectorError ? error.message : "the connector could not do that")
+      }
+    } else if (mcpRelayTool !== undefined) {
+      try {
+        const result = await mcpRelayTool.execute(input.arguments ?? {}, { signal: active.controller.signal })
+        const text = typeof result === "string" ? result : JSON.stringify(result ?? null)
+        response = { success: true, contentItems: [{ type: "inputText", text }] }
+      } catch (error) {
+        response = failed(error instanceof Error ? error.message.slice(0, 500) : "the MCP tool could not run")
       }
     } else if (spec === undefined) response = failed("Runrail has no tool by that name.")
     else if (this.commandOptions.browser === undefined) response = failed("The person has turned off browser use for this thread. They can turn it on in the browser tab.")

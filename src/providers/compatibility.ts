@@ -43,7 +43,7 @@ export class ProviderCompatibilityError extends Error {
 export function createDefaultProviderCompatibilityMatrix(): ProviderCompatibilityMatrix {
   return parseProviderCompatibilityMatrix({
     schemaVersion: 1,
-    piVersion: "0.84.1",
+    piVersion: "1.10.0",
     runrailVersion: RUNRAIL_VERSION,
     entries: [
       entry("openai", "OpenAI", "OpenAI Responses and Chat", "native-adapter", "provider.openai", "provider-openai", "environment-reference", "verified"),

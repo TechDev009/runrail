@@ -26,11 +26,20 @@ export class McpBridgeError extends Error {
   }
 }
 
-/** Project MCP tools into Runrail's approval- and capability-aware native tool contract. */
-export async function createMcpNativeTools(
+export interface McpToolEntry {
+  readonly native: NativeTool
+  readonly server: string
+  readonly tool: string
+  readonly description: string
+  readonly inputSchema: Readonly<Record<string, unknown>>
+  readonly approval: boolean
+}
+
+/** Project MCP tools along with descriptor metadata needed for relayed backends. */
+export async function createMcpToolEntries(
   client: McpClient,
   options: McpNativeToolOptions = {},
-): Promise<readonly NativeTool[]> {
+): Promise<readonly McpToolEntry[]> {
   const namespace = options.namespace ?? client.server?.name ?? "mcp"
   if (!validName(namespace)) throw new McpBridgeError("MCP_BRIDGE_INVALID", "MCP namespace is invalid")
   const maxResultBytes = options.maxResultBytes ?? 256 * 1024
@@ -41,7 +50,7 @@ export async function createMcpNativeTools(
   if (!Array.isArray(readOnlyTools) || readOnlyTools.length > 256 || readOnlyTools.some((name) => !validName(name))) throw new McpBridgeError("MCP_BRIDGE_INVALID", "MCP read-only admission is invalid")
   const descriptors = await client.listTools()
   const names = new Set<string>()
-  const tools: NativeTool[] = []
+  const entries: McpToolEntry[] = []
   // A server's tool text goes to the model unreviewed: each description is short, and all of them together are bounded.
   let descriptionBudget = MAX_TOTAL_DESCRIPTION_CHARS
   for (const descriptor of descriptors) {
@@ -50,9 +59,11 @@ export async function createMcpNativeTools(
     names.add(name)
     // A remote hint is not authorization. Only the caller can admit approval-free tools.
     const approval = options.requireApproval ?? (!readOnlyTools.includes(descriptor.name) || descriptor.annotations?.destructiveHint === true || descriptor.annotations?.openWorldHint === true)
-    tools.push(Object.freeze({
+    const description = toolDescription(descriptor, descriptionBudget, (used) => { descriptionBudget -= used })
+    const inputSchema = isRecord(descriptor.inputSchema) ? descriptor.inputSchema : { type: "object", properties: {} }
+    const native = Object.freeze({
       name,
-      description: toolDescription(descriptor, descriptionBudget, (used) => { descriptionBudget -= used }),
+      description,
       ...(capabilities.length === 0 ? {} : { capabilities }),
       ...(approval ? { requiresApproval: true } : {}),
       execute: async (input: unknown, context: Parameters<NativeTool["execute"]>[1]): Promise<unknown> => {
@@ -60,9 +71,26 @@ export async function createMcpNativeTools(
         const result = await client.callTool(descriptor.name, input, context.signal)
         return toolResultValue(result, maxResultBytes)
       },
+    })
+    entries.push(Object.freeze({
+      native,
+      server: namespace,
+      tool: descriptor.name,
+      description,
+      inputSchema,
+      approval,
     }))
   }
-  return Object.freeze(tools)
+  return Object.freeze(entries)
+}
+
+/** Project MCP tools into Runrail's approval- and capability-aware native tool contract. */
+export async function createMcpNativeTools(
+  client: McpClient,
+  options: McpNativeToolOptions = {},
+): Promise<readonly NativeTool[]> {
+  const entries = await createMcpToolEntries(client, options)
+  return Object.freeze(entries.map((entry) => entry.native))
 }
 
 /** Load MCP text resources into transient Runrail context resources. Binary resources are rejected here. */

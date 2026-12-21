@@ -9,6 +9,7 @@ export {
 export { createDefaultBackendRegistry } from "./backend/defaults.ts"
 export type { DefaultBackendFactories } from "./backend/defaults.ts"
 export { createPiBackend } from "./backend/pi.ts"
+export { DEFAULT_EXECUTION_BACKEND, resolveExecutionBackend, type ExecutionBackendName } from "./backend/defaults.ts"
 export { createReplayBackend } from "./backend/replay.ts"
 export { CommandAgentBackend, CommandAgentBackendError, createCommandAgentAdapter, createCommandAgentBackend } from "./backend/command-agent.ts"
 export { PtyAgentBackend, PtyAgentBackendError, createPtyAgentAdapter, createPtyAgentBackend } from "./backend/pty-agent.ts"

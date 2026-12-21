@@ -28,7 +28,7 @@ import { nifraNotice, verificationGateAvailable } from "./nifra.ts"
 import { parseNewCliArgs, runNewCli } from "./starters.ts"
 import { runRunrailConsole } from "./console.ts"
 import { runRunrailTui } from "./tui.ts"
-import { createDefaultBackendRegistry, isAcpRouteBackend } from "./backend/defaults.ts"
+import { DEFAULT_EXECUTION_BACKEND, createDefaultBackendRegistry, isAcpRouteBackend } from "./backend/defaults.ts"
 import type { ContextResourceOptions } from "./context/resources.ts"
 import type { ModelCapability, ModelCatalog, ModelDescriptor, ModelQuality, ModelSelection, ThinkingLevel } from "./model/catalog.ts"
 import type { RunrailBudget, RunrailUsage } from "./model/budget.ts"
@@ -47,6 +47,7 @@ import { McpClient } from "./mcp/client.ts"
 import { runRunrailMcpServer } from "./mcp/stdio.ts"
 import { browserMcpCommand, runBrowserMcpServer } from "./browser/mcp.ts"
 import { runConnectorsMcpServer } from "./connectors/mcp.ts"
+import { runConfiguredMcpServer } from "./mcp/relay.ts"
 import { runThreadsMcpServer } from "./threads/mcp.ts"
 import { runComputerMcpServer } from "./computer/mcp.ts"
 import { runImagesMcpServer } from "./images/mcp.ts"
@@ -84,9 +85,10 @@ import { agentSdkDirectory, useDownloadedClaudeAgentSdk } from "./backend/claude
 import { offerAgentSdk, parseSdkCliRequest, runSdkCli, type SdkCliRequest } from "./sdk-cli.ts"
 import type { TranscriptStore } from "./transcript/store.ts"
 import { terminalText } from "./workbench/terminal-text.ts"
+import { type CliAccountStorage, UNANSWERED_APPROVAL, asAgentError, asVerificationName, boundedText, defaultCredentialEnvironment, digestEvents, failureFingerprint, isRecord, localMinute, parseBoundedInteger, parseBoundedNumber, parseCliProvider, parseModelCapability, terminalEvent, terminalForError, verificationStatus, verificationTimedOut, verificationTimedOutReason, verificationView } from "./cli/helpers.ts"
 export type RunrailBackendName = "replay" | "native" | "pi" | "codex" | "claude-code" | "copilot" | "opencode" | "gemini" | "goose" | "grok"
 export type RunrailVendorCli = "claude" | "codex"
-export type RunrailCommand = "run" | "pi" | "backends" | "models" | "providers" | "harnesses" | "compatibility" | "plugins" | "packages" | "serve" | "control" | "console" | "benchmark" | "mcp" | "browser-mcp" | "connectors-mcp" | "threads-mcp" | "computer-mcp" | "images-mcp" | "login" | "logout" | "auth" | "service" | "sessions" | "export" | "doctor" | "sdk" | "eval"
+export type RunrailCommand = "run" | "pi" | "backends" | "models" | "providers" | "harnesses" | "compatibility" | "plugins" | "packages" | "serve" | "control" | "console" | "benchmark" | "mcp" | "browser-mcp" | "connectors-mcp" | "mcp-relay" | "threads-mcp" | "computer-mcp" | "images-mcp" | "login" | "logout" | "auth" | "service" | "sessions" | "export" | "doctor" | "sdk" | "eval"
 export type VerificationName = "check" | "assure" | "test"
 export type RunrailTerminalStatus =
   | "succeeded"
@@ -352,7 +354,7 @@ export function parseCliArgs(argv: readonly string[], env: Readonly<Record<strin
     return {
       command: "backends",
       cwd: resolve("."),
-      backend: "native",
+      backend: DEFAULT_EXECUTION_BACKEND,
       maxSteps: DEFAULT_MAX_STEPS,
       maxRepairAttempts: 2,
       verify: "check",
@@ -364,20 +366,21 @@ export function parseCliArgs(argv: readonly string[], env: Readonly<Record<strin
   if (argv[0] === "models") return parseModelListCliArgs(argv.slice(1))
   if (argv[0] === "providers") {
     if (argv.slice(1).some((arg) => arg !== "--json")) throw new Error("providers accepts only --json")
-    return { command: "providers", cwd: resolve("."), backend: "native", maxSteps: DEFAULT_MAX_STEPS, maxRepairAttempts: 2, verify: "check", json: argv.includes("--json"), task: "", piArgs: Object.freeze([]) }
+    return { command: "providers", cwd: resolve("."), backend: DEFAULT_EXECUTION_BACKEND, maxSteps: DEFAULT_MAX_STEPS, maxRepairAttempts: 2, verify: "check", json: argv.includes("--json"), task: "", piArgs: Object.freeze([]) }
   }
   if (argv[0] === "harnesses") {
     if (argv.slice(1).some((arg) => arg !== "--json")) throw new Error("harnesses accepts only --json")
-    return { command: "harnesses", cwd: resolve("."), backend: "native", maxSteps: DEFAULT_MAX_STEPS, maxRepairAttempts: 2, verify: "check", json: argv.includes("--json"), task: "", piArgs: Object.freeze([]) }
+    return { command: "harnesses", cwd: resolve("."), backend: DEFAULT_EXECUTION_BACKEND, maxSteps: DEFAULT_MAX_STEPS, maxRepairAttempts: 2, verify: "check", json: argv.includes("--json"), task: "", piArgs: Object.freeze([]) }
   }
   if (argv[0] === "compatibility") {
     if (argv.slice(1).some((arg) => arg !== "--json")) throw new Error("compatibility accepts only --json")
-    return { command: "compatibility", cwd: resolve("."), backend: "native", maxSteps: DEFAULT_MAX_STEPS, maxRepairAttempts: 2, verify: "check", json: argv.includes("--json"), task: "", piArgs: Object.freeze([]) }
+    return { command: "compatibility", cwd: resolve("."), backend: DEFAULT_EXECUTION_BACKEND, maxSteps: DEFAULT_MAX_STEPS, maxRepairAttempts: 2, verify: "check", json: argv.includes("--json"), task: "", piArgs: Object.freeze([]) }
   }
   if (argv[0] === "benchmark") return parseBenchmarkCliArgs(argv.slice(1))
   if (argv[0] === "mcp") return parseMcpCliArgs(argv.slice(1))
   if (argv[0] === "browser-mcp") return parseBrowserMcpCliArgs(argv.slice(1))
   if (argv[0] === "connectors-mcp") return parseBrowserMcpCliArgs(argv.slice(1), "connectors-mcp")
+  if (argv[0] === "mcp-relay") return parseBrowserMcpCliArgs(argv.slice(1), "mcp-relay")
   if (argv[0] === "threads-mcp") return parseBrowserMcpCliArgs(argv.slice(1), "threads-mcp")
   if (argv[0] === "computer-mcp") return parseBrowserMcpCliArgs(argv.slice(1), "computer-mcp")
   if (argv[0] === "images-mcp") return parseBrowserMcpCliArgs(argv.slice(1), "images-mcp")
@@ -392,7 +395,7 @@ export function parseCliArgs(argv: readonly string[], env: Readonly<Record<strin
   if (argv[0] === "eval") return parseEvalCliArgs(argv.slice(1))
   if (argv[0] === "sdk") {
     const sdkCli = parseSdkCliRequest(argv.slice(1))
-    return { command: "sdk", cwd: resolve("."), backend: "native", maxSteps: DEFAULT_MAX_STEPS, maxRepairAttempts: 2, verify: "check", json: sdkCli.json, task: "", piArgs: Object.freeze([]), sdkCli }
+    return { command: "sdk", cwd: resolve("."), backend: DEFAULT_EXECUTION_BACKEND, maxSteps: DEFAULT_MAX_STEPS, maxRepairAttempts: 2, verify: "check", json: sdkCli.json, task: "", piArgs: Object.freeze([]), sdkCli }
   }
   const command = argv[0]
   if (command !== "run" && command !== "serve" && command !== "control" && command !== "console")
@@ -984,7 +987,15 @@ export async function runRunrail(options: RunrailRunOptions): Promise<RunrailRun
     for await (const event of session.prompt(options.task ?? "Complete the bounded coding task.", options.signal)) {
       options.onEvent?.(event)
       projectEvent(event, add)
-      if (event.type === "repair.required") observedRepairEvents += 1
+      if (event.type === "repair.required") {
+        observedRepairEvents += 1
+        // Native host events intentionally omit raw verification reports. Preserve the timeout
+        // terminal state from the bounded repair reason instead of asking the model to retry it.
+        if (verificationTimedOutReason(event.task.reason)) {
+          timedOut = true
+          break
+        }
+      }
       if (event.type === "session.failed") {
         streamError = event.error
         break
@@ -1069,7 +1080,8 @@ export async function runRunrail(options: RunrailRunOptions): Promise<RunrailRun
 
 async function createCliPiExtensionHost(options: CliOptions): Promise<PiExtensionHost | undefined> {
   const paths = options.piExtensionPaths ?? []
-  if (paths.length === 0) return undefined
+  const createForControl = options.command === "control" && options.backend === "native"
+  if (paths.length === 0 && !createForControl) return undefined
   const host = createPiExtensionHost({
     cwd: options.cwd,
     trustedCapabilities: options.piExtensionCapabilities ?? [],
@@ -1118,71 +1130,6 @@ function projectEvent(event: AgentEvent, add: (event: Omit<RunrailEvent, "seq">)
   }
 }
 
-function verificationView(
-  event: Extract<AgentEvent, { readonly type: "verification.completed" }>,
-): RunrailRunResult["verification"] {
-  return {
-    name: asVerificationName(event.name),
-    ok: event.ok,
-    status: verificationStatus(event.report),
-  }
-}
-
-function verificationStatus(report: unknown): number | null {
-  if (!isRecord(report)) return null
-  return report.status === null || typeof report.status === "number" ? report.status : null
-}
-
-function verificationTimedOut(report: unknown): boolean {
-  return isRecord(report) && typeof report.error === "string" && report.error.includes("timed out")
-}
-
-function failureFingerprint(
-  event: Extract<AgentEvent, { readonly type: "verification.completed" }>,
-): string {
-  const report = isRecord(event.report) ? event.report : {}
-  return verificationFingerprint({
-    name: asVerificationName(event.name),
-    ok: event.ok,
-    status: verificationStatus(report),
-    ...(typeof report.error === "string" ? { error: report.error } : {}),
-    ...(Object.hasOwn(report, "report") ? { report: report.report } : {}),
-  })
-}
-
-function asVerificationName(value: string): VerificationName {
-  if (value === "check" || value === "assure" || value === "test") return value
-  throw new Error(`unknown verification gate: ${value}`)
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-}
-
-function digestEvents(events: readonly RunrailEvent[]): string {
-  const normalized = events.map(({ seq: _seq, ...event }) => event)
-  return createHash("sha256").update(JSON.stringify(normalized)).digest("hex")
-}
-
-const UNANSWERED_APPROVAL = "runrail run cannot answer approvals; choose what the tool may do with --harness-permission-mode"
-
-function terminalForError(error: AgentError): RunrailTerminalStatus {
-  if (error.code.includes("CANCEL")) return "cancelled"
-  if (error.code.includes("TIMEOUT")) return "timed_out"
-  if (error.code.includes("APPROVAL") || error.code.includes("DENIED")) return "denied"
-  return "unrecoverable"
-}
-
-function terminalEvent(status: RunrailTerminalStatus): string {
-  return status === "cancelled" ? "session.stopped" : "session.failed"
-}
-
-function asAgentError(error: unknown): AgentError {
-  return {
-    code: error instanceof Error && "code" in error ? String((error as { code: unknown }).code) : "RUNRAIL_RUN_FAILED",
-    message: error instanceof Error ? error.message : String(error),
-  }
-}
 
 function parseModelListCliArgs(argv: readonly string[]): CliOptions {
   let json = false
@@ -1223,11 +1170,11 @@ function parseModelListCliArgs(argv: readonly string[]): CliOptions {
   }
   if (!discover) {
     if (provider !== undefined || credentialEnvironment !== undefined || endpoint !== undefined || allowRemote || allowInsecureRemote || protocol !== undefined || timeoutMs !== undefined || maxRetries !== undefined) throw new Error("provider model options require --discover")
-    return { command: "models", cwd: resolve("."), backend: "native", maxSteps: DEFAULT_MAX_STEPS, maxRepairAttempts: 2, verify: "check", json, task: "", piArgs: Object.freeze([]) }
+    return { command: "models", cwd: resolve("."), backend: DEFAULT_EXECUTION_BACKEND, maxSteps: DEFAULT_MAX_STEPS, maxRepairAttempts: 2, verify: "check", json, task: "", piArgs: Object.freeze([]) }
   }
   if (provider === undefined) throw new Error("--provider is required with --discover")
   const providerDiscovery: ProviderDiscoveryOptions = Object.freeze({ provider, credential: Object.freeze({ kind: "environment", environment: credentialEnvironment ?? defaultCredentialEnvironment(provider) }), ...(endpoint === undefined ? {} : { endpoint }), ...(allowRemote ? { allowRemote: true } : {}), ...(allowInsecureRemote ? { allowInsecureRemote: true } : {}), ...(protocol === undefined ? {} : { protocol }), ...(timeoutMs === undefined ? {} : { timeoutMs }), ...(maxRetries === undefined ? {} : { maxRetries }) })
-  return { command: "models", cwd: resolve("."), backend: "native", maxSteps: DEFAULT_MAX_STEPS, maxRepairAttempts: 2, verify: "check", json, task: "", piArgs: Object.freeze([]), providerDiscovery }
+  return { command: "models", cwd: resolve("."), backend: DEFAULT_EXECUTION_BACKEND, maxSteps: DEFAULT_MAX_STEPS, maxRepairAttempts: 2, verify: "check", json, task: "", piArgs: Object.freeze([]), providerDiscovery }
 }
 
 function parseSignInCliArgs(command: "login" | "logout", argv: readonly string[]): CliOptions {
@@ -1278,7 +1225,7 @@ function parseSignInCliArgs(command: "login" | "logout", argv: readonly string[]
   return {
     command,
     cwd: resolve("."),
-    backend: "native",
+    backend: DEFAULT_EXECUTION_BACKEND,
     maxSteps: DEFAULT_MAX_STEPS,
     maxRepairAttempts: 2,
     verify: "check",
@@ -1317,7 +1264,7 @@ function parseAuthCliArgs(argv: readonly string[]): CliOptions {
   return {
     command: "auth",
     cwd: resolve("."),
-    backend: "native",
+    backend: DEFAULT_EXECUTION_BACKEND,
     maxSteps: DEFAULT_MAX_STEPS,
     maxRepairAttempts: 2,
     verify: "check",
@@ -1331,12 +1278,12 @@ function parseAuthCliArgs(argv: readonly string[]): CliOptions {
 }
 
 /** `browser-mcp`, `connectors-mcp`, `threads-mcp`, `computer-mcp` or `images-mcp --endpoint-file <path>`: started by Claude Code, never by a person. */
-function parseBrowserMcpCliArgs(argv: readonly string[], command: "browser-mcp" | "connectors-mcp" | "threads-mcp" | "computer-mcp" | "images-mcp" = "browser-mcp"): CliOptions {
+function parseBrowserMcpCliArgs(argv: readonly string[], command: "browser-mcp" | "connectors-mcp" | "mcp-relay" | "threads-mcp" | "computer-mcp" | "images-mcp" = "browser-mcp"): CliOptions {
   if (argv.length !== 2 || argv[0] !== "--endpoint-file") throw new Error(`${command} accepts only --endpoint-file <path>`)
   return {
     command,
     cwd: resolve("."),
-    backend: "native",
+    backend: DEFAULT_EXECUTION_BACKEND,
     maxSteps: DEFAULT_MAX_STEPS,
     maxRepairAttempts: 2,
     verify: "check",
@@ -1352,7 +1299,7 @@ function parseServiceCliArgs(argv: readonly string[]): CliOptions {
   return {
     command: "service",
     cwd: resolve("."),
-    backend: "native",
+    backend: DEFAULT_EXECUTION_BACKEND,
     maxSteps: DEFAULT_MAX_STEPS,
     maxRepairAttempts: 2,
     verify: "check",
@@ -1403,7 +1350,7 @@ function parseEvalCliArgs(argv: readonly string[]): CliOptions {
   }
   if (action === "run" && (suite === undefined || setupIds.length === 0)) throw new Error(EVAL_USAGE)
   if (harnessAuthMode === "environment" && credentialEnvironment.length === 0) throw new Error("--harness-auth environment needs --harness-credential-env")
-  const base = { command: "eval" as const, cwd: cwd ?? resolve("."), backend: "native" as const, maxSteps: DEFAULT_MAX_STEPS, maxRepairAttempts: 0, verify: "check" as const, json, task: "", piArgs: Object.freeze([]) }
+  const base = { command: "eval" as const, cwd: cwd ?? resolve("."), backend: DEFAULT_EXECUTION_BACKEND, maxSteps: DEFAULT_MAX_STEPS, maxRepairAttempts: 0, verify: "check" as const, json, task: "", piArgs: Object.freeze([]) }
   if (action === "list") return { ...base, evalCli: { action } }
   return {
     ...base,
@@ -1436,7 +1383,7 @@ function parseSessionsCliArgs(argv: readonly string[]): CliOptions {
       index += 1
     } else throw new Error(SESSIONS_USAGE)
   }
-  return { command: "sessions", cwd: cwd ?? resolve("."), backend: "native", maxSteps: DEFAULT_MAX_STEPS, maxRepairAttempts: 2, verify: "check", json, task: "", piArgs: Object.freeze([]), sessionList: Object.freeze({ ...(cwd === undefined ? {} : { cwd }), limit }) }
+  return { command: "sessions", cwd: cwd ?? resolve("."), backend: DEFAULT_EXECUTION_BACKEND, maxSteps: DEFAULT_MAX_STEPS, maxRepairAttempts: 2, verify: "check", json, task: "", piArgs: Object.freeze([]), sessionList: Object.freeze({ ...(cwd === undefined ? {} : { cwd }), limit }) }
 }
 
 function parseExportCliArgs(argv: readonly string[]): CliOptions {
@@ -1456,7 +1403,7 @@ function parseExportCliArgs(argv: readonly string[]): CliOptions {
     else throw new Error(EXPORT_USAGE)
   }
   if (ref === undefined) throw new Error(EXPORT_USAGE)
-  return { command: "export", cwd: resolve("."), backend: "native", maxSteps: DEFAULT_MAX_STEPS, maxRepairAttempts: 2, verify: "check", json: false, task: "", piArgs: Object.freeze([]), sessionExport: Object.freeze({ ref, format, ...(out === undefined ? {} : { out }) }) }
+  return { command: "export", cwd: resolve("."), backend: DEFAULT_EXECUTION_BACKEND, maxSteps: DEFAULT_MAX_STEPS, maxRepairAttempts: 2, verify: "check", json: false, task: "", piArgs: Object.freeze([]), sessionExport: Object.freeze({ ref, format, ...(out === undefined ? {} : { out }) }) }
 }
 
 function parseDoctorCliArgs(argv: readonly string[]): CliOptions {
@@ -1471,7 +1418,7 @@ function parseDoctorCliArgs(argv: readonly string[]): CliOptions {
       index += 1
     } else throw new Error(DOCTOR_USAGE)
   }
-  return { command: "doctor", cwd: cwd ?? resolve("."), backend: "native", maxSteps: DEFAULT_MAX_STEPS, maxRepairAttempts: 2, verify: "check", json, task: "", piArgs: Object.freeze([]), ...(cwd === undefined ? {} : { doctorCwd: cwd }) }
+  return { command: "doctor", cwd: cwd ?? resolve("."), backend: DEFAULT_EXECUTION_BACKEND, maxSteps: DEFAULT_MAX_STEPS, maxRepairAttempts: 2, verify: "check", json, task: "", piArgs: Object.freeze([]), ...(cwd === undefined ? {} : { doctorCwd: cwd }) }
 }
 
 const EVAL_JOB_WORDS: Readonly<Record<EvalJobState, string>> = { queued: "waiting", running: "working", checking: "checking", passed: "passed", failed: "failed", skipped: "skipped", error: "could not run" }
@@ -1626,16 +1573,7 @@ async function runDoctorCli(options: CliOptions): Promise<number> {
   return checks.some((check) => check.level === "fail") ? 1 : 0
 }
 
-function localMinute(ms: number): string {
-  const at = new Date(ms)
-  const two = (value: number): string => String(value).padStart(2, "0")
-  return `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())} ${two(at.getHours())}:${two(at.getMinutes())}`
-}
 
-/**
- * A Claude Code run on its usual route, without the SDK, offers to download it when `ask` and a
- * person is at the terminal, else says what it cannot do and how to fix that.
- */
 async function agentSdkHint(options: CliOptions, ask: boolean): Promise<void> {
   if (options.json || options.backend !== "claude-code") return
   // The same test createClaudeCodeBackend makes: these routes never use the SDK.
@@ -1688,7 +1626,7 @@ function parseMcpCliArgs(argv: readonly string[]): CliOptions {
   return {
     command: "mcp",
     cwd,
-    backend: "native",
+    backend: DEFAULT_EXECUTION_BACKEND,
     maxSteps: DEFAULT_MAX_STEPS,
     maxRepairAttempts: 2,
     verify: "check",
@@ -1780,7 +1718,7 @@ function parsePackageCliArgs(argv: readonly string[]): CliOptions {
   return {
     command: "packages",
     cwd,
-    backend: "native",
+    backend: DEFAULT_EXECUTION_BACKEND,
     maxSteps: DEFAULT_MAX_STEPS,
     maxRepairAttempts: 2,
     verify: "check",
@@ -1852,7 +1790,7 @@ function parsePluginCliArgs(argv: readonly string[]): CliOptions {
   return {
     command: "plugins",
     cwd,
-    backend: "native",
+    backend: DEFAULT_EXECUTION_BACKEND,
     maxSteps: DEFAULT_MAX_STEPS,
     maxRepairAttempts: 2,
     verify: "check",
@@ -1997,7 +1935,7 @@ function requirePluginValue(value: string | undefined, name: string): string {
   return value
 }
 
-type CliCredentialVault = "keychain" | "file" | "memory" | "none"
+export type CliCredentialVault = "keychain" | "file" | "memory" | "none"
 
 function parseCredentialVault(value: string): CliCredentialVault {
   if (value !== "keychain" && value !== "file" && value !== "memory" && value !== "none") throw new Error("invalid credential vault")
@@ -2016,47 +1954,6 @@ function createCliCredentialVault(kind: CliCredentialVault, accountsDir: string)
   return new KeychainCredentialVault()
 }
 
-function boundedText(value: string, name: string, max: number): string {
-  if (typeof value !== "string" || value.length === 0 || value.length > max) throw new Error(`${name} is invalid`)
-  return value
-}
-
-function parseModelCapability(value: string): ModelCapability {
-  if (value === "streaming" || value === "tools" || value === "multimodal" || value === "reasoning") return value
-  throw new Error("invalid model capability")
-}
-
-function parseBoundedNumber(value: string, name: string, min: number, max: number): number {
-  if (!/^(?:0|[1-9]\d*)(?:\.\d+)?$/.test(value)) throw new Error(`${name} must be a number`)
-  const parsed = Number.parseFloat(value)
-  if (!Number.isFinite(parsed) || parsed < min || parsed > max) throw new Error(`${name} must be between ${min} and ${max}`)
-  return parsed
-}
-function parseBoundedInteger(value: string, name: string, min: number, max: number): number {
-  if (!/^\d+$/.test(value)) throw new Error(`${name} must be an integer`)
-  const parsed = Number(value)
-  if (!Number.isSafeInteger(parsed) || parsed < min || parsed > max) throw new Error(`${name} must be between ${min} and ${max}`)
-  return parsed
-}
-function defaultCredentialEnvironment(provider: ProviderModelOptions["provider"]): string {
-  if (provider === "openai-compatible") return "OPENAI_COMPATIBLE_API_KEY"
-  const environment = getProviderPreset(provider)?.environment
-  if (environment === undefined) throw new Error("--provider-credential-env is required for this provider")
-  return environment
-}
-
-/** A provider family (`openai`, `anthropic`, ...) or a preset id from the connection table (`openrouter`, `deepseek`, ...). */
-function parseCliProvider(value: string): ProviderModelOptions["provider"] {
-  if (!isProviderFamilyId(value) && getProviderPreset(value) === undefined && getCustomProviderPreset(value) === undefined) throw new Error("invalid provider")
-  return value
-}
-
-interface CliAccountStorage {
-  readonly accountsDir: string
-  readonly vault: CredentialVault | undefined
-  /** Which store `vault` is, which `auth doctor` names. */
-  readonly store: CliCredentialVault
-}
 
 function createCliAccountStorage(options: Pick<CliOptions, "accountsDir" | "credentialVault">): CliAccountStorage {
   const accountsDir = resolveAccountsRoot(options.accountsDir)
@@ -2416,6 +2313,8 @@ export async function runCliMain(argv: readonly string[] = process.argv.slice(2)
       await runBrowserMcpServer({ endpointFile: options.browserEndpointFile })
     } else if (options.command === "connectors-mcp" && options.browserEndpointFile !== undefined) {
       await runConnectorsMcpServer({ endpointFile: options.browserEndpointFile })
+    } else if (options.command === "mcp-relay" && options.browserEndpointFile !== undefined) {
+      await runConfiguredMcpServer({ endpointFile: options.browserEndpointFile })
     } else if (options.command === "threads-mcp" && options.browserEndpointFile !== undefined) {
       await runThreadsMcpServer({ endpointFile: options.browserEndpointFile })
     } else if (options.command === "computer-mcp" && options.browserEndpointFile !== undefined) {
@@ -2555,6 +2454,7 @@ export async function runCliMain(argv: readonly string[] = process.argv.slice(2)
           connectorsFile: join(homedir(), ".runrail", "connectors.json"),
           setupRunsDir: join(homedir(), ".runrail", "setup-runs"),
           connectorTools: { mcpCommand: browserMcpCommand() },
+          mcpRelayTools: { mcpCommand: browserMcpCommand() },
           ...(options.threadTools === true ? { threadTools: { mcpCommand: browserMcpCommand() } } : {}),
           ...(options.computerTools === true ? { computerTools: { mcpCommand: browserMcpCommand() } } : {}),
           ...(options.imageTools === true ? { imageTools: { mcpCommand: browserMcpCommand() } } : {}),

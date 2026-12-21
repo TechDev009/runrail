@@ -1,6 +1,6 @@
 {
   "name": "runrail",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "private": false,
   "type": "module",
   "description": "A local-first, verification-first harness for coding agents.",
@@ -66,11 +66,11 @@
     }
   },
   "dependencies": {
-    "@nifrajs/agent": "5.19.0",
-    "@nifrajs/agent-protocol": "5.19.0",
-    "@nifrajs/coding-agent": "5.19.0",
-    "@nifrajs/mcp": "5.19.0",
-    "@nifrajs/pi": "5.19.0"
+    "@nifrajs/agent": "5.20.0",
+    "@nifrajs/agent-protocol": "5.20.0",
+    "@nifrajs/coding-agent": "5.20.0",
+    "@nifrajs/mcp": "5.20.0",
+    "@nifrajs/pi": "5.20.0"
   },
   "devDependencies": {
     "@types/bun": "^1.4.5",

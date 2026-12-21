@@ -1,3 +1,4 @@
+import { DEFAULT_EXECUTION_BACKEND } from "./backend/defaults.ts"
 import { randomUUID } from "node:crypto"
 import { constants } from "node:fs"
 import { open, readdir, stat } from "node:fs/promises"
@@ -207,7 +208,7 @@ export async function exportCliSession(root: string, ref: string, format: "json"
 /** The backend a route runs on. */
 export function routeBackend(route: readonly string[]): string {
   const at = route.indexOf("--backend")
-  return at < 0 ? "native" : route[at + 1] ?? "native"
+  return at < 0 ? DEFAULT_EXECUTION_BACKEND : route[at + 1] ?? DEFAULT_EXECUTION_BACKEND
 }
 
 /** A UUID whose first character is a letter: the coding-tool backends refuse an id that starts with a digit. */

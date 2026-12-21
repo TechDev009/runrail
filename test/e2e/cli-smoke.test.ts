@@ -80,7 +80,7 @@ test("CLI smoke covers every local command surface", async () => {
     expect(harnesses.output).toContain('"id": "codex"')
     const compatibility = await runCli(["compatibility", "--json"])
     expect(compatibility.status).toBe(0)
-    expect(compatibility.output).toContain('"piVersion": "0.84.1"')
+  expect(compatibility.output).toContain('"piVersion": "1.10.0"')
     const piPackage = await mkdtemp(join("/tmp", "runrail-cli-pi-package-"))
     try {
       await writeFile(join(piPackage, "package.json"), JSON.stringify({ name: "cli-pi-fixture", version: "1.0.0", pi: { skills: ["skill.md"] } }), "utf8")

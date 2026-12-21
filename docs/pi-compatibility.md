@@ -1,8 +1,8 @@
 # Pi compatibility policy
 
 This document is the versioned compatibility contract for the native Runrail
-surface and the `runrail pi` escape hatch. The locked target is Pi `0.84.1`
-against Runrail `0.2.0`. A Pi upgrade creates a new matrix revision; it does
+surface and the `runrail pi` escape hatch. The locked target is Pi `1.10.0`
+against Runrail `0.7.0`. A Pi upgrade creates a new matrix revision; it does
 not silently expand this one.
 
 The machine-readable matrix is available from the public
@@ -45,7 +45,7 @@ internals. A green row in this document proves the user-visible behavior or
 fallback is honest; it does not require the native engine to clone Pi's
 implementation or package API.
 
-## Matrix: Pi 0.84.1
+## Matrix: Pi 1.10.0
 
 | ID | Surface | Feature | Classification | Capability | Fixture | Status |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -72,10 +72,15 @@ implementation or package API.
 | `resource.discovery` | resource | Resource discovery | adapter | `pi.resources` | `pi-resource-discovery` | verified |
 
 The fixture corpus is checked in at
-`test/fixtures/pi-compatibility/0.84.1.json`. It contains only bounded argv,
+`test/fixtures/pi-compatibility/1.10.0.json`. It contains only bounded argv,
 event names, exit codes, refusal codes, and optional observation digests. It
 does not contain prompts, model output, tool inputs, source files, credentials,
 or transcripts.
+
+Pi 1.10.0 no longer returns tools from the codemode `reachesTools` field. Runrail's
+compatibility contract does not rely on that field or claim arbitrary Pi
+extension parity; use the Pi pass-through backend for caller-owned behavior.
+See the [Pi 1.10.0 release notes](https://pi.dev/changelog).
 
 ## Black-box probe rules
 

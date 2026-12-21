@@ -10,7 +10,7 @@ test("provider compatibility matrix distinguishes native adapters from caller-ow
   const matrix = createDefaultProviderCompatibilityMatrix()
   const summary = summarizeProviderCompatibilityMatrix(matrix)
 
-  expect(matrix.piVersion).toBe("0.84.1")
+  expect(matrix.piVersion).toBe("1.10.0")
   expect(summary.total).toBeGreaterThanOrEqual(8)
   expect(summary.nativeAdapter).toBeGreaterThanOrEqual(4)
   expect(summary.callerOwned).toBeGreaterThan(0)

@@ -1,5 +1,6 @@
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { lstat, realpath, unlink, writeFile } from "node:fs/promises"
+import { homedir } from "node:os"
 import { createHash, randomUUID } from "node:crypto"
 import { pathToFileURL } from "node:url"
 import type { NativeTool, UiExtensionManifest } from "@nifrajs/coding-agent"
@@ -197,6 +198,7 @@ export interface PiExtensionDescriptor {
 export interface PiExtensionHostOptions {
   readonly cwd: string
   readonly trustedCapabilities?: readonly string[]
+  readonly allowedExternalRoots?: readonly string[]
   readonly commandRegistry?: WorkbenchCommandRegistry
   readonly hotkeyRegistry?: HotkeyRegistry
   readonly runtime?: PiExtensionRuntime
@@ -289,6 +291,7 @@ export class PiExtensionHost {
   readonly hotkeyRegistry: HotkeyRegistry
   private readonly cwd: string
   private readonly trustedCapabilities: readonly string[]
+  private readonly allowedExternalRoots: readonly string[]
   private readonly maxExtensions: number
   private readonly records = new Map<string, ExtensionRecord>()
   private readonly commands = new Map<string, PluginCommand>()
@@ -322,6 +325,7 @@ export class PiExtensionHost {
   constructor(options: PiExtensionHostOptions) {
     this.cwd = resolve(options.cwd)
     this.trustedCapabilities = Object.freeze(parseStringList(options.trustedCapabilities ?? [], "trusted capabilities"))
+    this.allowedExternalRoots = Object.freeze(options.allowedExternalRoots ?? [join(homedir(), ".pi", "agent", "npm", "node_modules")])
     this.commandRegistry = options.commandRegistry ?? new WorkbenchCommandRegistry()
     this.hotkeyRegistry = options.hotkeyRegistry ?? new HotkeyRegistry()
     this.runtime = Object.freeze({ ...(options.runtime ?? {}) })
@@ -443,6 +447,7 @@ export class PiExtensionHost {
     const staging = new PiExtensionHost({
       cwd: this.cwd,
       trustedCapabilities: this.trustedCapabilities,
+      allowedExternalRoots: this.allowedExternalRoots,
       commandRegistry: new WorkbenchCommandRegistry(this.commandRegistry.limits),
       hotkeyRegistry: new HotkeyRegistry(),
       runtime: this.runtime,
@@ -811,8 +816,21 @@ export class PiExtensionHost {
     const root = await realpath(this.cwd).catch(() => { throw new PiExtensionError("PI_EXTENSION_PATH_INVALID", "extension workspace is unavailable") })
     const candidate = isAbsolute(pathInput) ? resolve(pathInput) : resolve(root, pathInput)
     const path = await realpath(candidate).catch(() => { throw new PiExtensionError("PI_EXTENSION_PATH_INVALID", "extension path cannot be resolved") })
-    const rel = relative(root, path)
-    if (rel !== "" && (rel.startsWith(`..${sep}`) || rel === "..")) throw new PiExtensionError("PI_EXTENSION_PATH_INVALID", "extension path escapes workspace")
+    const withinRoot = (base: string): boolean => {
+      const rel = relative(base, path)
+      return rel === "" || (!rel.startsWith(`..${sep}`) && rel !== ".." && !isAbsolute(rel))
+    }
+    let allowed = withinRoot(root)
+    if (!allowed) {
+      for (const externalRoot of this.allowedExternalRoots) {
+        const canonicalExternal = await realpath(externalRoot).catch(() => undefined)
+        if (canonicalExternal !== undefined && withinRoot(canonicalExternal)) {
+          allowed = true
+          break
+        }
+      }
+    }
+    if (!allowed) throw new PiExtensionError("PI_EXTENSION_PATH_INVALID", "extension path escapes workspace")
     const info = await lstat(path)
     if (!info.isFile()) throw new PiExtensionError("PI_EXTENSION_PATH_INVALID", "extension path is not a file")
     if (!/\.(?:ts|tsx|js|jsx|mjs|cjs)$/.test(path)) throw new PiExtensionError("PI_EXTENSION_PATH_INVALID", "extension file type is unsupported")

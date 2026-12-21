@@ -1,11 +1,11 @@
 import { RUNRAIL_VERSION } from "../version.ts"
 import { parsePiCompatibilityMatrix, type PiCompatibilityMatrix } from "./matrix.ts"
 
-/** The locked feature inventory for the Pi 0.84.1 compatibility target. */
+/** The locked feature inventory for the Pi 1.10.0 compatibility target. */
 export function createDefaultPiCompatibilityMatrix(): PiCompatibilityMatrix {
   return parsePiCompatibilityMatrix({
     schemaVersion: 1,
-    piVersion: "0.84.1",
+    piVersion: "1.10.0",
     runrailVersion: RUNRAIL_VERSION,
     features: [
       feature("cli.options", "CLI options", "cli", "pass-through", "pi.cli", "pi-cli-help", "Pi owns argument parsing and credentials", "verified", "Pi remains the transparent escape hatch"),
@@ -20,7 +20,7 @@ export function createDefaultPiCompatibilityMatrix(): PiCompatibilityMatrix {
       feature("resource.skills", "Skills", "resource", "native", "pi.skills", "pi-skills", "Skill precedence and reload are deterministic", "verified"),
       feature("resource.extensions", "Extensions", "package", "adapter", "pi.extensions", "pi-extension-adapter", "Explicitly approved Pi-compatible extensions run through the versioned native adapter; arbitrary Pi code is never activated implicitly", "verified", "Full Pi UI component and provider package behavior remains Pi pass-through or caller-owned"),
       feature("resource.themes", "Themes", "resource", "native", "pi.themes", "pi-themes", "Theme input is local and bounded", "verified"),
-      feature("package.install", "Packages", "package", "adapter", "pi.packages", "pi-package-adapter", "Remote package fetching remains caller-owned", "unavailable", "Safe Pi inspection is available through inspect-pi; automatic Pi package activation requires explicit migration to a Runrail manifest"),
+      feature("package.install", "Packages", "package", "adapter", "pi.packages", "pi-package-adapter", "Remote package browsing and install require explicit user consent", "verified", "Browse npm pi-package catalog and install with approvalGranted via plugin.pi.registry.search / plugin.pi.registry.install"),
       feature("provider.protocols", "Providers", "provider", "adapter", "pi.providers", "pi-provider-protocols", "Provider adapters never persist credentials or raw payloads", "verified"),
       feature("provider.auth", "Authentication", "provider", "caller-owned", "pi.auth", "pi-auth", "Credentials and subscriptions remain caller- or desktop-owned", "verified", "Runrail resolves ephemeral references but does not own accounts"),
       feature("sdk.session", "SDK session API", "sdk", "native", "pi.sdk", "pi-sdk-session", "SDK callers receive bounded events and explicit close behavior", "verified"),

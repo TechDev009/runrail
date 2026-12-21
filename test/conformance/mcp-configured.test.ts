@@ -154,7 +154,7 @@ describe("MCP servers from the behavior file", () => {
     try {
       // A coding-tool or replay engine starts no servers for its turns.
       expect((await (await fetch(`${server.handle.url}/rpc`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify({ method: "mcp.status", params: {} }) })).json())).toEqual({ ok: true, result: { servers: [] } })
-      expect(await call({ name: "paused" })).toEqual({ status: 200, body: { ok: true, result: { name: "paused", state: "ready", tools: 3 } } })
+    expect(await call({ name: "paused" })).toEqual({ status: 200, body: { ok: true, result: { name: "paused", state: "ready", tools: 3, toolDetails: [{ name: "echo", readOnlyHint: true, destructiveHint: false }, { name: "mutate", destructiveHint: true }, { name: "hold", readOnlyHint: true }] } } })
       expect(await call({ name: "missing" })).toMatchObject({ status: 400, body: { ok: false, error: { code: "CONTROL_INVALID_INPUT" } } })
       expect(await call({ name: "Not A Name" })).toMatchObject({ status: 400, body: { ok: false, error: { code: "CONTROL_INVALID_INPUT" } } })
       expect(await call({})).toMatchObject({ status: 400, body: { ok: false } })

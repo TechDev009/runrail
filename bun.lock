@@ -5,11 +5,11 @@
     "": {
       "name": "runrail",
       "dependencies": {
-        "@nifrajs/agent": "5.19.0",
-        "@nifrajs/agent-protocol": "5.19.0",
-        "@nifrajs/coding-agent": "5.19.0",
-        "@nifrajs/mcp": "5.19.0",
-        "@nifrajs/pi": "5.19.0",
+        "@nifrajs/agent": "5.20.0",
+        "@nifrajs/agent-protocol": "5.20.0",
+        "@nifrajs/coding-agent": "5.20.0",
+        "@nifrajs/mcp": "5.20.0",
+        "@nifrajs/pi": "5.20.0",
       },
       "devDependencies": {
         "@types/bun": "^1.4.5",
@@ -24,23 +24,25 @@
     },
   },
   "packages": {
-    "@nifrajs/agent": ["@nifrajs/agent@5.19.0", "", { "dependencies": { "@nifrajs/core": "5.19.0", "@nifrajs/utils": "5.19.0" } }, "sha512-xYnCFyEQ+6aVHaaGjCeIzB0yQe4QaGSsZasQyFVVhpDFkG9QLa1pQROAvUWAGtkohdR5fIVxh30N+dyot22w0Q=="],
+    "@nifrajs/agent": ["@nifrajs/agent@5.20.0", "", { "dependencies": { "@nifrajs/core": "5.20.0", "@nifrajs/utils": "5.20.0" } }, "sha512-U1j+TPlRGrnK3XViBX+19YjNlI+o3PJ0MwVLd9+h1w1ekxjmwRM+mf/EEqRxJjuylJHusTizErGkVTKEpGKPAQ=="],
 
-    "@nifrajs/agent-protocol": ["@nifrajs/agent-protocol@5.19.0", "", {}, "sha512-VzAZo9H8Dny4wet3O7HgRH7Pt+4zP4pKTB/Ul2KpOqg3vVCiKN8o/ht7dNUJhLce+ecuJNbTVuJurUegYyzhtQ=="],
+    "@nifrajs/agent-protocol": ["@nifrajs/agent-protocol@5.20.0", "", {}, "sha512-Qnx4ZtwKWWRg8wiVqUDN8Ba2TYjvhttUd8AvKXvKUs4Yf/planJVE4MXrpHY9GOuQfkYHFwIm3WDh71m5LI2Ug=="],
 
-    "@nifrajs/agent-review": ["@nifrajs/agent-review@5.19.0", "", {}, "sha512-RRy570rNuIgFxjp12oFwgM1AI0I75lneq4pu4orxNhv1OWuNTErGJ0bnJUn9vahPO0fAIwVlgGUguciofQT56g=="],
+    "@nifrajs/agent-review": ["@nifrajs/agent-review@5.20.0", "", {}, "sha512-86uv50ocHcIyJm/ukqxG5ZXxPMICRmfrkN3h5sHFfqdXxUH3AVEsgrZ6IpNZ+lip2LoBcnVC3eCFrN0WgLWlFQ=="],
 
-    "@nifrajs/coding-agent": ["@nifrajs/coding-agent@5.19.0", "", { "dependencies": { "@nifrajs/agent": "5.19.0", "@nifrajs/agent-protocol": "5.19.0", "@nifrajs/agent-review": "5.19.0", "@nifrajs/core": "5.19.0", "@nifrajs/jobs": "5.19.0", "@nifrajs/pi": "5.19.0", "@nifrajs/utils": "5.19.0" }, "bin": { "nifra-agent": "dist/cli.js" } }, "sha512-jVHI7PH3stt4Y2zdJ1P85HIIIOK/AP/ScVoR6+PT+XnWvuiTkZTq5UxuayF6b2yAYzK4wucZNLOPmHEMgRcfnQ=="],
+    "@nifrajs/coding-agent": ["@nifrajs/coding-agent@5.20.0", "", { "dependencies": { "@nifrajs/agent": "5.20.0", "@nifrajs/agent-protocol": "5.20.0", "@nifrajs/agent-review": "5.20.0", "@nifrajs/core": "5.20.0", "@nifrajs/jobs": "5.20.0", "@nifrajs/pi": "5.20.0", "@nifrajs/utils": "5.20.0" }, "bin": { "nifra-agent": "dist/cli.js" } }, "sha512-MzZl1TSvF4TY+M3S2jBEBoIgB5EWlIYRZZEJ7qVuQJLSf6bUJopOTtCVSoKaKX6NHPq4H1EqOfNV/+Ui/FXbqA=="],
 
-    "@nifrajs/core": ["@nifrajs/core@5.19.0", "", {}, "sha512-HBRGGXUTrWhcm+TG2cps3GfTUoyKSnMXAYczKAorl24pL9opmXB2nt02uBlcrUas3ae4IqyYkIY7EI5vmFWi5Q=="],
+    "@nifrajs/core": ["@nifrajs/core@5.20.0", "", { "dependencies": { "@nifrajs/kit": "5.20.0" } }, "sha512-ESULeUTOHYhf2wQdh/0yJGHQKdRnWv2cuHy/Q+eJ+euxFp+EcSfPUOZDnpcYjfKa7McAyaUroY7h+37abQdQFQ=="],
 
-    "@nifrajs/jobs": ["@nifrajs/jobs@5.19.0", "", {}, "sha512-tfHOQnzCYfTAiu/Co0Mg3ZaoiPABGJFPOhep+8KD0gv5lSmBUuzxZBSp1bZOrQ0dq4SBdfEVi0md7YYF1Fvu4A=="],
+    "@nifrajs/jobs": ["@nifrajs/jobs@5.20.0", "", {}, "sha512-/t6gYSwdSUFBmZVImQbqCFemcryo25KDWIbhYk/BY+PxZZSovRj8ktYo3bKJjKR6/DhjM2xfqbyXFwnBCpMz2w=="],
 
-    "@nifrajs/mcp": ["@nifrajs/mcp@5.19.0", "", { "dependencies": { "@nifrajs/agent-protocol": "5.19.0" }, "peerDependencies": { "@nifrajs/agent": "^5.19.0", "@nifrajs/core": "^5.19.0" }, "optionalPeers": ["@nifrajs/agent", "@nifrajs/core"] }, "sha512-EQJZmsK9TYsnd3qHg3/vqGH1mvS0zYVddlE/QdMDx7e3z58GBKNq6xDFWGE5/XCXlBSXmKs3r9K7ZFXb597U6w=="],
+    "@nifrajs/kit": ["@nifrajs/kit@5.20.0", "", {}, "sha512-xdIw30AMdAsH+jzl9QLwisQzK6ljxK3l2Na1KrXihfE0Y9e8QZ61bKFV8QHp625GkeHAtPBLPaY5kmOxnV+ghA=="],
 
-    "@nifrajs/pi": ["@nifrajs/pi@5.19.0", "", { "dependencies": { "@nifrajs/agent-protocol": "5.19.0", "@nifrajs/utils": "5.19.0" } }, "sha512-e60BPZUknmZvWCnbENhEJo4CegpZKnunpAfAXuZcNR2daL2KJ1sXOIG2GKuUk62wbV9PqCW8a6h9QuBwB2vBlA=="],
+    "@nifrajs/mcp": ["@nifrajs/mcp@5.20.0", "", { "dependencies": { "@nifrajs/agent-protocol": "5.20.0" }, "peerDependencies": { "@nifrajs/agent": "^5.20.0", "@nifrajs/core": "^5.20.0" }, "optionalPeers": ["@nifrajs/agent", "@nifrajs/core"] }, "sha512-tjB4yD22HjCCJZLX/XnXuK4mAeuAze/t9kEbrUpSulwzYINnuhjti+4x4qDGqYOii82HN4X8TaFDsEPjsgIVVQ=="],
 
-    "@nifrajs/utils": ["@nifrajs/utils@5.19.0", "", {}, "sha512-9rDiOc9AO7vJIoAF5Ce6NCheOBJow/8bWLOUjVUCGpHJZbnO1knBpefoUP6TWS9/ViI33Ow1pA12OHgyTA7+tw=="],
+    "@nifrajs/pi": ["@nifrajs/pi@5.20.0", "", { "dependencies": { "@nifrajs/agent-protocol": "5.20.0", "@nifrajs/utils": "5.20.0" } }, "sha512-IJlaUSQKSY1lk6DbmYfZLR2B7nTLVmj1g0zV4G53dfv9Gn2B+TkXYmluj+pLo9ZwfDbu/F5AIUjv6B9fVOCvJw=="],
+
+    "@nifrajs/utils": ["@nifrajs/utils@5.20.0", "", {}, "sha512-ohqKbdimeygOAa6CTIFrRPABMAudJkiol/9GcCyZexwF/IaJVHgwYRB11D7hvZD0VHKyYfRGZ1iwh051pnLyaQ=="],
 
     "@types/bun": ["@types/bun@1.4.5", "", { "dependencies": { "bun-types": "1.4.5" } }, "sha512-DpgwNI9z0L1S0gtb45QLCWgwCUcMLnsHYMJHQvpNj7erGiCGBvpggltAIeARrtobNMKMuy0UP7i56tKKgwFs/Q=="],
 

@@ -3,6 +3,7 @@ import { homedir } from "node:os"
 import { join } from "node:path"
 import { isVendorMark, TurnCheckpoints, type TurnCheckpoint, type VendorMark } from "./checkpoints/turns.ts"
 import { nifraApplies, nifraMcpServer, verificationGateAvailable, type NifraUse } from "./nifra.ts"
+import { OrcaPluginStore } from "./plugins/orca/index.ts"
 import { GitError } from "./git/errors.ts"
 import type {
   AgentBackend,
@@ -55,7 +56,10 @@ import { FallbackModelPort } from "./model/fallback.ts"
 import { createContentModelPort, type RunrailContentModelPort, type RunrailContentPart } from "./model/content.ts"
 import { createMcpContextResources, createMcpNativeTools, createMcpPromptCatalog } from "./mcp/bridge.ts"
 import type { McpClient } from "./mcp/client.ts"
-import { connectConfiguredMcp, grantConfiguredMcp, NO_CONFIGURED_MCP, type ConfiguredMcp, type McpServerStatus } from "./mcp/configured.ts"
+import { connectConfiguredMcp, grantConfiguredMcp, NO_CONFIGURED_MCP, type ConfiguredMcp, type McpServerStatus, type RelayedMcpTool } from "./mcp/configured.ts"
+import { listInstalledMcpServers } from "./mcp/installer.ts"
+import { CONFIGURED_MCP_ACP_HINT, CONFIGURED_MCP_HINT, CONFIGURED_MCP_SERVER, configuredMcpPermissions } from "./mcp/relay.ts"
+import { writePiConfiguredMcpExtension, type PiConfiguredMcpExtension } from "./mcp/pi.ts"
 import type { McpSignIns } from "./mcp/oauth.ts"
 import type { McpVariables } from "./mcp/variables.ts"
 import {
@@ -128,9 +132,12 @@ import { HarnessLaunchError, MAX_APPEND_SYSTEM_PROMPT, deriveHarnessLaunch, isHa
 import { createHistoryModelPort, historyFromTranscript, ModelHistory } from "./session/history.ts"
 import { assembleSystemPrompt, createSystemPromptModelPort, createSystemPromptSource, promptFamily, readPromptEnvironment } from "./prompt/index.ts"
 import { timed } from "./startup-timings.ts"
+import { createPiOptions, piSelectionArguments, piUsesNifra, readOnlyBehavior, userSkillHome, vendorMarkOf, withActivePiTools, withDeferredActiveTools, withDynamicEffortAndTiering, withoutSkillPaths } from "./session/backends.ts"
 
 export interface RunrailSessionOptions {
   readonly cwd: string
+  /** User-scoped Orca plugins store root (defaults to `~/.runrail/orca-plugins`). */
+  readonly orcaPluginsUserDir?: string
   /**
    * The project's related folders: absolute paths the agent may read and edit
    * beside `cwd`. Runrail's own loop, Claude Code and Codex take them; other routes refuse them.
@@ -300,6 +307,11 @@ export interface RunrailSessionOptions {
    * Runrail's own loop gets native tools, Claude Code the `mcpConfig` server, Codex dynamic tools.
    */
   readonly connectors?: RunrailConnectorAccess
+  /**
+   * Loopback relay endpoints for configured MCP servers on non-native backends
+   * (Claude Code, ACP agents, and Pi) so per-role grants match the native loop.
+   */
+  readonly mcpRelay?: RunrailMcpRelayAccess
   /** The MCP servers the person signed in to; their tokens are read for each request. */
   readonly mcpSignIns?: McpSignIns
   readonly mcpVariables?: McpVariables
@@ -325,6 +337,15 @@ export interface RunrailConnectorAccess {
   readonly endpointFile?: string
 }
 
+export interface RunrailMcpRelayAccess {
+  /** One `--mcp-config` document that starts `runrail mcp-relay` for Claude Code. */
+  readonly mcpConfig?: string
+  /** The same server for an ACP agent, which takes each server's command and arguments. */
+  readonly mcpServer?: { readonly command: string; readonly args: readonly string[] }
+  /** Where the engine publishes its `/mcp-tools` address and token; Pi's MCP tools read it for each call. */
+  readonly endpointFile?: string
+}
+
 export interface SessionTreeSnapshot {
   readonly sessionId: string
   readonly parentSessionId?: string
@@ -345,12 +366,15 @@ export interface RunrailRuntime {
   /** MCP servers the behavior file named, started for Runrail's own loop. */
   readonly mcp?: ConfiguredMcp
   readonly connectors?: { readonly registry: ConnectorRegistry; readonly tools: readonly GrantedConnectorTool[]; readonly approvals?: ConnectorApprovals }
+  readonly mcpRelay?: { readonly tools: readonly RelayedMcpTool[]; readonly approvals?: ConnectorApprovals }
   /** Commands Runrail's own agent left running; stopped with the session. */
   readonly backgroundCommands?: NativeBackgroundCommands
   /** Shuts down any lazily-spawned Code-Mode FCG/LSP worker when the session stops. */
   readonly codeModeClose?: () => Promise<void>
   /** The extension that gives Pi the connector tools; removed with the session. */
   readonly piConnectors?: PiConnectorsExtension
+  /** The extension that gives Pi the granted MCP tools; removed with the session. */
+  readonly piMcpRelay?: PiConfiguredMcpExtension
   /** The behavior file's MCP servers, whether or not this backend starts them. */
   readonly mcpServers?: readonly BehaviorMcpServer[]
   readonly mcpSignIns?: McpSignIns
@@ -523,9 +547,12 @@ export class RunrailSession {
   readonly connectorRegistry?: ConnectorRegistry
   /** The connector calls the person approved in Claude Code's prompt, each spent by one run. */
   readonly connectorApprovals?: ConnectorApprovals
+  readonly mcpRelayTools: readonly RelayedMcpTool[]
+  readonly mcpRelayApprovals?: ConnectorApprovals
   private readonly backgroundCommands?: NativeBackgroundCommands
   private readonly codeModeClose?: () => Promise<void>
   private readonly piConnectors?: PiConnectorsExtension
+  private readonly piMcpRelay?: PiConfiguredMcpExtension
   private readonly mcpServers: readonly BehaviorMcpServer[]
   private readonly mcpSignIns: McpSignIns | undefined
   private readonly mcpVariables: McpVariables | undefined
@@ -580,9 +607,11 @@ export class RunrailSession {
       readonly mcp?: ConfiguredMcp
       readonly nifra?: NifraUse
       readonly connectors?: { readonly registry: ConnectorRegistry; readonly tools: readonly GrantedConnectorTool[]; readonly approvals?: ConnectorApprovals }
+      readonly mcpRelay?: { readonly tools: readonly RelayedMcpTool[]; readonly approvals?: ConnectorApprovals }
       readonly backgroundCommands?: NativeBackgroundCommands
       readonly codeModeClose?: () => Promise<void>
       readonly piConnectors?: PiConnectorsExtension
+      readonly piMcpRelay?: PiConfiguredMcpExtension
       readonly mcpServers?: readonly BehaviorMcpServer[]
       readonly mcpSignIns?: McpSignIns
       readonly mcpVariables?: McpVariables
@@ -618,9 +647,12 @@ export class RunrailSession {
     this.connectorTools = controls.connectors?.tools ?? []
     this.connectorRegistry = controls.connectors?.registry
     this.connectorApprovals = controls.connectors?.approvals
+    this.mcpRelayTools = controls.mcpRelay?.tools ?? []
+    this.mcpRelayApprovals = controls.mcpRelay?.approvals
     this.backgroundCommands = controls.backgroundCommands
     this.codeModeClose = controls.codeModeClose
     this.piConnectors = controls.piConnectors
+    this.piMcpRelay = controls.piMcpRelay
     this.mcpServers = controls.mcpServers ?? []
     this.mcpSignIns = controls.mcpSignIns
     this.mcpVariables = controls.mcpVariables
@@ -843,7 +875,7 @@ export class RunrailSession {
   async checkMcpServer(name: string): Promise<McpServerStatus | undefined> {
     const server = this.mcpServers.find((candidate) => candidate.name === name)
     if (server === undefined) return undefined
-    const checked = await connectConfiguredMcp([{ ...server, enabled: true }], this.policy.root, undefined, undefined, process.env, this.mcpSignIns, this.mcpVariables)
+    const checked = await connectConfiguredMcp([{ ...server, enabled: true }], this.policy.root, undefined, undefined, process.env, this.mcpSignIns, this.mcpVariables, { includeToolDetails: true })
     await checked.close()
     return checked.status[0]
   }
@@ -1133,6 +1165,7 @@ export class RunrailSession {
     await this.backgroundCommands?.close()
     await this.codeModeClose?.()
     await this.piConnectors?.remove()
+    await this.piMcpRelay?.remove()
   }
 
   close(reason = "closed"): Promise<void> {
@@ -1180,9 +1213,11 @@ export async function createRunrailSession(options: RunrailSessionOptions): Prom
     ...(runtime.mcpPrompts === undefined ? {} : { mcpPrompts: runtime.mcpPrompts }),
     ...(runtime.mcp === undefined ? {} : { mcp: runtime.mcp }),
     ...(runtime.connectors === undefined ? {} : { connectors: runtime.connectors }),
+    ...(runtime.mcpRelay === undefined ? {} : { mcpRelay: runtime.mcpRelay }),
     ...(runtime.backgroundCommands === undefined ? {} : { backgroundCommands: runtime.backgroundCommands }),
     ...(runtime.codeModeClose === undefined ? {} : { codeModeClose: runtime.codeModeClose }),
     ...(runtime.piConnectors === undefined ? {} : { piConnectors: runtime.piConnectors }),
+    ...(runtime.piMcpRelay === undefined ? {} : { piMcpRelay: runtime.piMcpRelay }),
     ...(runtime.mcpServers === undefined ? {} : { mcpServers: runtime.mcpServers }),
     ...(runtime.mcpSignIns === undefined ? {} : { mcpSignIns: runtime.mcpSignIns }),
     ...(runtime.mcpVariables === undefined ? {} : { mcpVariables: runtime.mcpVariables }),
@@ -1221,6 +1256,7 @@ async function closeRuntimeResources(runtime: RunrailRuntime): Promise<void> {
   await runtime.backgroundCommands?.close().catch(() => undefined)
   await runtime.codeModeClose?.().catch(() => undefined)
   await runtime.piConnectors?.remove().catch(() => undefined)
+  await runtime.piMcpRelay?.remove().catch(() => undefined)
 }
 
 async function buildRunrailRuntime(options: RunrailSessionOptions, owned: (() => Promise<unknown>)[]): Promise<RunrailRuntime> {
@@ -1340,22 +1376,58 @@ async function buildRunrailRuntime(options: RunrailSessionOptions, owned: (() =>
       // while this nested call avoids asking twice after the host approved it.
       ...(connectorToolOptions?.approve === undefined ? { approve: () => true } : {}),
     })
-  // The behavior file's servers, and Nifra's in a Nifra project, serve Runrail's own loop; a coding
-  // tool keeps its own MCP settings.
+  // The behavior file's servers, installed registry MCP servers (`.runrail/mcp.json` / `~/.runrail/mcp.json`),
+  // enabled Orca plugin MCP servers, and Nifra's in a Nifra project serve Runrail's own loop; a coding tool keeps its own MCP settings.
   const grants = behavior?.integrations
-  const nifraServer = options.backend === "native" ? nifraMcpServer(policy.root, options.nifra, behavior?.mcpServers ?? []) : undefined
-  const servers = nifraServer === undefined ? behavior?.mcpServers : [...(behavior?.mcpServers ?? []), nifraServer]
+  const behaviorServers = behavior?.mcpServers ?? []
+  // Installed MCP servers are optional; a damaged store is ignored without blocking the workspace session.
+  const installedMcpRecords = options.readOnly === true
+    ? []
+    : await listInstalledMcpServers(policy.root).catch(() => [])
+  // A damaged optional Orca store disables its integrations without blocking the workspace session.
+  const orcaStatus = options.readOnly === true
+    ? undefined
+    : await new OrcaPluginStore({
+      workspaceRoot: policy.root,
+      ...(options.orcaPluginsUserDir === undefined ? {} : { userRoot: options.orcaPluginsUserDir }),
+    }).status().catch(() => undefined)
+  const existingServerNames = new Set(behaviorServers.map((server) => server.name))
+  const installedServers = installedMcpRecords
+    .map((entry) => entry.server)
+    .filter((server) => {
+      if (existingServerNames.has(server.name)) return false
+      existingServerNames.add(server.name)
+      return true
+    })
+  const orcaServers = (orcaStatus?.mcpServers ?? [])
+    .map((entry) => entry.server)
+    .filter((server) => {
+      if (existingServerNames.has(server.name)) return false
+      existingServerNames.add(server.name)
+      return true
+    })
+  const baseServers = installedServers.length === 0 && orcaServers.length === 0
+    ? behaviorServers
+    : [...behaviorServers, ...installedServers, ...orcaServers]
+  const nifraServer = options.backend === "native" ? nifraMcpServer(policy.root, options.nifra, baseServers) : undefined
+  const servers = nifraServer === undefined ? baseServers : [...baseServers, nifraServer]
   // A server the role may not use is not started at all.
-  const grantedServers = servers?.map((server) => (grantOf(grants, mcpGrantKey(server.name)) === "off" ? { ...server, enabled: false } : server))
-  const configuredMcp = options.backend === "native" && grantedServers !== undefined ? grantConfiguredMcp(await connectConfiguredMcp(grantedServers, policy.root, undefined, undefined, process.env, options.mcpSignIns, options.mcpVariables), grants) : NO_CONFIGURED_MCP
+  const grantedServers = servers.length === 0 ? undefined : servers.map((server) => (grantOf(grants, mcpGrantKey(server.name)) === "off" ? { ...server, enabled: false } : server))
+  const shouldConnectMcp = grantedServers !== undefined && grantedServers.some((server) => server.enabled) && (options.backend === "native" || options.backend === "codex" || options.backend === "claude-code" || options.backend === "pi" || isAcpRouteBackend(options.backend))
+  const configuredMcp = shouldConnectMcp ? grantConfiguredMcp(await connectConfiguredMcp(grantedServers, policy.root, undefined, undefined, process.env, options.mcpSignIns, options.mcpVariables), grants) : NO_CONFIGURED_MCP
   owned.push(() => configuredMcp.close())
+  const grantedRelayedMcp = configuredMcp.relayedTools ?? []
+  // Codex, Pi, and the ACP agents cannot ask before a tool runs, so they get only what runs without asking.
+  const unaskedRelayedMcp = grantedRelayedMcp.filter((tool) => !tool.approval)
   const grantedConnectors = options.connectors === undefined ? [] : grantedConnectorTools(options.connectors.registry, grants)
-  // Codex, Pi, and the ACP agents cannot ask before a connector runs, so they get only what runs without asking.
   const unaskedConnectors = grantedConnectors.filter((tool) => !tool.approval)
   const acpRoute = isAcpRouteBackend(options.backend)
   const acpConnectors = acpRoute && options.connectors?.mcpServer !== undefined && unaskedConnectors.length > 0 ? options.connectors.mcpServer : undefined
+  const acpMcpRelay = acpRoute && options.mcpRelay?.mcpServer !== undefined && unaskedRelayedMcp.length > 0 ? options.mcpRelay.mcpServer : undefined
   const piConnectors = options.backend === "pi" && options.connectors?.endpointFile !== undefined && unaskedConnectors.length > 0 ? await writePiConnectorsExtension(options.connectors.endpointFile, unaskedConnectors) : undefined
   if (piConnectors !== undefined) owned.push(() => piConnectors.remove())
+  const piMcpRelay = options.backend === "pi" && options.mcpRelay?.endpointFile !== undefined && unaskedRelayedMcp.length > 0 ? await writePiConfiguredMcpExtension(options.mcpRelay.endpointFile, unaskedRelayedMcp) : undefined
+  if (piMcpRelay !== undefined) owned.push(() => piMcpRelay.remove())
   const backgroundCommands = options.backend === "native" ? new NativeBackgroundCommands({ root: policy.root, ...(options.onLive === undefined ? {} : { onLive: options.onLive }) }) : undefined
   if (backgroundCommands !== undefined) owned.push(() => backgroundCommands.close())
   const defaultCodeMode = options.backend === "native" ? createDefaultCodeModeHandlers(policy.root) : undefined
@@ -1421,7 +1493,7 @@ async function buildRunrailRuntime(options: RunrailSessionOptions, owned: (() =>
         maxMessageChars: NATIVE_MESSAGE_CHARS,
       })
     },
-    pi: () => createPiBackend(createPiOptions(options, piConnectors === undefined ? [] : ["--extension", piConnectors.file])),
+    pi: () => createPiBackend(createPiOptions(options, [...(piConnectors === undefined ? [] : ["--extension", piConnectors.file]), ...(piMcpRelay === undefined ? [] : ["--extension", piMcpRelay.file])])),
     replay: () => createReplayBackend(),
   })
   const adapter = options.adapter ?? registry.select({ preferred: options.backend, requiredCapabilities })
@@ -1440,10 +1512,22 @@ async function buildRunrailRuntime(options: RunrailSessionOptions, owned: (() =>
   const threadsLaunch = browserLaunch !== undefined && options.backend === "claude-code" && options.threads?.mcpConfig !== undefined ? withToolsMcp(browserLaunch, options.threads.mcpConfig, THREADS_MCP_HINT, THREADS_MCP_ALLOWED_TOOLS) : browserLaunch
   const computerLaunch = threadsLaunch !== undefined && options.backend === "claude-code" && options.computer?.mcpConfig !== undefined ? withToolsMcp(threadsLaunch, options.computer.mcpConfig, COMPUTER_MCP_HINT, COMPUTER_MCP_ALLOWED_TOOLS) : threadsLaunch
   const imagesLaunch = computerLaunch !== undefined && options.backend === "claude-code" && options.images?.mcpConfig !== undefined ? withToolsMcp(computerLaunch, options.images.mcpConfig, IMAGES_MCP_HINT, IMAGES_MCP_ALLOWED_TOOLS) : computerLaunch
-  const harnessLaunch = imagesLaunch !== undefined && options.backend === "claude-code" && options.connectors?.mcpConfig !== undefined && grantedConnectors.length > 0
+  const connectorsLaunch = imagesLaunch !== undefined && options.backend === "claude-code" && options.connectors?.mcpConfig !== undefined && grantedConnectors.length > 0
     ? withConnectorsMcp(imagesLaunch, options.connectors.mcpConfig, grantedConnectors)
     : imagesLaunch !== undefined && acpConnectors !== undefined ? withInstructions(imagesLaunch, CONNECTORS_ACP_HINT) : imagesLaunch
+  const harnessLaunch = connectorsLaunch !== undefined && options.backend === "claude-code" && options.mcpRelay?.mcpConfig !== undefined && grantedRelayedMcp.length > 0
+    ? withRelayedMcp(connectorsLaunch, options.mcpRelay.mcpConfig, grantedRelayedMcp)
+    : connectorsLaunch !== undefined && acpMcpRelay !== undefined ? withInstructions(connectorsLaunch, CONFIGURED_MCP_ACP_HINT) : connectorsLaunch
   const connectorApprovals = options.backend === "claude-code" && grantedConnectors.some((tool) => tool.approval) ? new ConnectorApprovals() : undefined
+  const mcpRelayApprovals = options.backend === "claude-code" && grantedRelayedMcp.some((tool) => tool.approval) ? new ConnectorApprovals() : undefined
+  const acpMcpServers = [
+    ...(acpConnectors === undefined ? [] : [{ name: CONNECTORS_MCP_SERVER, command: acpConnectors.command, args: acpConnectors.args, env: [] }]),
+    ...(acpMcpRelay === undefined ? [] : [{ name: CONFIGURED_MCP_SERVER, command: acpMcpRelay.command, args: acpMcpRelay.args, env: [] }]),
+  ]
+  const approvedSink = combineApprovalSinks(
+    connectorApprovals === undefined ? undefined : connectorApprovalSink(connectorApprovals),
+    mcpRelayApprovals === undefined ? undefined : mcpRelayApprovalSink(mcpRelayApprovals),
+  )
   // The tool's own command in its default config folder, where an import found the conversation.
   const shapedArgs = Array.isArray(options.harnessArgs) && options.harnessArgs.length > 0
   // Of the tools spoken to over ACP only OpenCode copies a conversation (`session/fork`); Gemini CLI,
@@ -1475,12 +1559,13 @@ async function buildRunrailRuntime(options: RunrailSessionOptions, owned: (() =>
           ...(options.backend === "codex" && options.images !== undefined ? { images: options.images.service } : {}),
           // Codex cannot ask before a dynamic tool runs, so it gets only what runs without asking.
           ...(options.backend === "codex" && options.connectors !== undefined && unaskedConnectors.length > 0 ? { connectors: { registry: options.connectors.registry, tools: unaskedConnectors } } : {}),
-          ...(acpConnectors === undefined ? {} : { harnessMcpServers: [{ name: CONNECTORS_MCP_SERVER, command: acpConnectors.command, args: acpConnectors.args, env: [] }] }),
+          ...(options.backend === "codex" && unaskedRelayedMcp.length > 0 ? { mcpRelay: { tools: unaskedRelayedMcp } } : {}),
+          ...(acpMcpServers.length === 0 ? {} : { harnessMcpServers: acpMcpServers }),
           // Beside the session's own files: the vendor conversation this session continues.
           ...(vendorRoute && options.sessionDir !== undefined ? { harnessStateDir: join(options.sessionDir, "harness") } : {}),
           ...(harnessLive === undefined ? {} : { onLive: harnessLive }),
           ...(metrics === undefined || !vendorRoute ? {} : { onMetadata: harnessUsageSink(metrics, options.backend) }),
-          ...(connectorApprovals === undefined ? {} : { onApproved: connectorApprovalSink(connectorApprovals) }),
+          ...(approvedSink === undefined ? {} : { onApproved: approvedSink }),
         }),
   })
   if (adapter.integrationHook !== undefined) backend = await adapter.integrationHook(backend, { cwd: policy.root, bundle: integrationBundle, requested: integrationRequirements(integrationBundle) })
@@ -1505,10 +1590,12 @@ async function buildRunrailRuntime(options: RunrailSessionOptions, owned: (() =>
     ...(configuredMcp.status.length === 0 ? {} : { mcp: configuredMcp }),
     // What `/connectors` lists and runs for this thread's route.
     ...(options.connectors === undefined ? {} : { connectors: { registry: options.connectors.registry, tools: options.backend === "pi" || acpRoute ? unaskedConnectors : grantedConnectors, ...(connectorApprovals === undefined ? {} : { approvals: connectorApprovals }) } }),
+    ...(grantedRelayedMcp.length === 0 ? {} : { mcpRelay: { tools: options.backend === "pi" || acpRoute ? unaskedRelayedMcp : grantedRelayedMcp, ...(mcpRelayApprovals === undefined ? {} : { approvals: mcpRelayApprovals }) } }),
     ...(backgroundCommands === undefined ? {} : { backgroundCommands }),
     ...(defaultCodeMode === undefined ? {} : { codeModeClose: defaultCodeMode.close }),
     ...(piConnectors === undefined ? {} : { piConnectors }),
-    ...(behavior === undefined || behavior.mcpServers.length === 0 ? {} : { mcpServers: behavior.mcpServers }),
+    ...(piMcpRelay === undefined ? {} : { piMcpRelay }),
+    ...(baseServers.length === 0 ? {} : { mcpServers: baseServers }),
     ...(options.mcpSignIns === undefined ? {} : { mcpSignIns: options.mcpSignIns }),
     ...(options.mcpVariables === undefined ? {} : { mcpVariables: options.mcpVariables }),
     ...(nativeModel?.catalog === undefined ? {} : { modelCatalog: nativeModel.catalog }),
@@ -1591,6 +1678,36 @@ function connectorApprovalSink(approvals: ConnectorApprovals): (toolName: string
   return (toolName, input) => {
     if (toolName.startsWith(prefix)) approvals.approve(toolName.slice(prefix.length), input)
   }
+}
+
+function mcpRelayApprovalSink(approvals: ConnectorApprovals): (toolName: string, input: Readonly<Record<string, unknown>>) => void {
+  const prefix = `mcp__${CONFIGURED_MCP_SERVER}__`
+  return (toolName, input) => {
+    if (toolName.startsWith(prefix)) approvals.approve(toolName.slice(prefix.length), input)
+  }
+}
+
+function combineApprovalSinks(
+  ...sinks: Array<((toolName: string, input: Readonly<Record<string, unknown>>) => void) | undefined>
+): ((toolName: string, input: Readonly<Record<string, unknown>>) => void) | undefined {
+  const active = sinks.filter((sink): sink is (toolName: string, input: Readonly<Record<string, unknown>>) => void => sink !== undefined)
+  if (active.length === 0) return undefined
+  return (toolName, input) => {
+    for (const sink of active) sink(toolName, input)
+  }
+}
+
+/** Claude Code's configured MCP relay: read-only admitted tools run without asking; the rest always ask. */
+function withRelayedMcp(launch: HarnessLaunchOptions, mcpConfig: string, granted: readonly RelayedMcpTool[]): HarnessLaunchOptions {
+  const permissions = configuredMcpPermissions(granted)
+  const room = MAX_APPEND_SYSTEM_PROMPT - CONFIGURED_MCP_HINT.length - 2
+  return Object.freeze({
+    ...launch,
+    appendSystemPrompt: launch.appendSystemPrompt === undefined ? CONFIGURED_MCP_HINT : `${launch.appendSystemPrompt.slice(0, room)}\n\n${CONFIGURED_MCP_HINT}`,
+    mcpConfig: Object.freeze([...(launch.mcpConfig ?? []), mcpConfig]),
+    allowedTools: Object.freeze([...new Set([...(launch.allowedTools ?? []), ...permissions.allowedTools])]),
+    ...(permissions.askTools.length === 0 ? {} : { askTools: Object.freeze([...new Set([...(launch.askTools ?? []), ...permissions.askTools])]) }),
+  })
 }
 
 /** Claude Code's connectors: tools that need no approval run without asking; the rest always ask. */
@@ -1909,67 +2026,6 @@ class EvidenceOnlySessionStore implements SessionStore {
 
 const NO_NIFRA: NifraUse = Object.freeze({ mcp: false, pi: false, check: false })
 
-function piUsesNifra(options: Pick<PiBackendOptions, "appendSystemPrompt" | "enableNifraTools">): boolean {
-  return options.enableNifraTools === true || options.appendSystemPrompt === NIFRA_AGENT_INSTRUCTIONS
-}
-
-function createPiOptions(options: RunrailSessionOptions, extraArgs: readonly string[] = []): Pick<PiBackendOptions, "command" | "args" | "rpcArgs" | "env" | "sessionDir" | "noSession" | "reloadCommand" | "enableReloadBridge" | "appendSystemPrompt" | "enableNifraTools" | "maxEventQueueSize"> {
-  const command = options.pi?.command ?? process.env.RUNRAIL_PI_COMMAND
-  const sessionDir = options.pi?.sessionDir ?? options.sessionDir
-  const args = [...piSelectionArguments(options), ...extraArgs]
-  const nifra = nifraApplies(options.nifra, options.cwd)
-  return {
-    ...(options.pi ?? {}),
-    ...(args.length === (options.pi?.args?.length ?? 0) ? {} : { args }),
-    ...(command === undefined ? {} : { command }),
-    ...(sessionDir === undefined ? {} : { sessionDir }),
-    // Pi is told it works in a Nifra project, and gets Nifra's tools, only when it does.
-    ...(options.pi?.appendSystemPrompt === undefined && nifra ? { appendSystemPrompt: NIFRA_AGENT_INSTRUCTIONS } : {}),
-    enableNifraTools: options.pi?.enableNifraTools ?? nifra,
-  }
-}
-
-const PI_THINKING: ReadonlySet<string> = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max"])
-
-/**
- * A model and a thinking level chosen in Runrail travel to Pi as its own `--model` and `--thinking`
- * flags. Pi resolves the model (`provider/id`, or a pattern) against the logins it holds itself.
- * A flag the caller already put on Pi's command line is left as written.
- */
-function piSelectionArguments(options: RunrailSessionOptions): readonly string[] {
-  const given = options.pi?.args ?? []
-  const selection = options.backend === "pi" ? options.modelSelection : undefined
-  if (selection === undefined) return given
-  const args = [...given]
-  if (selection.id !== undefined && !given.includes("--model")) {
-    // Never a leading hyphen: the id is one argument on Pi's command line.
-    if (!isHarnessModelId(selection.id)) throw new HarnessLaunchError("model is invalid")
-    args.push("--model", selection.id)
-  }
-  if (selection.thinking !== undefined && PI_THINKING.has(selection.thinking) && !given.includes("--thinking")) args.push("--thinking", selection.thinking)
-  return Object.freeze(args)
-}
-
-function withoutSkillPaths(context: ContextResourceOptions | undefined): ContextResourceOptions | undefined {
-  if (context?.skillPaths === undefined) return context
-  const { skillPaths: _moved, ...rest } = context
-  return rest
-}
-
-/** The home whose user-wide skill folders are read, or undefined when they are not. */
-/** Plan mode with none of the file's servers or connector grants: what a read-only thread may reach is the project itself. */
-function readOnlyBehavior(loaded: BehaviorConfig | undefined): BehaviorConfig {
-  const { integrations: _grants, ...rest } = loaded ?? DEFAULT_BEHAVIOR_CONFIG
-  return Object.freeze({ ...rest, mode: "plan", mcpServers: Object.freeze([]) })
-}
-
-function userSkillHome(value: RunrailSessionOptions["userSkills"], behavior: BehaviorConfig | undefined): string | undefined {
-  if (value === undefined) return behavior?.userSkillRoots === true ? homedir() : undefined
-  if (typeof value === "boolean") return value ? homedir() : undefined
-  if (!isRecord(value) || typeof value.home !== "string") throw new Error("USER_SKILLS_INVALID")
-  return value.home
-}
-
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value)
 }
@@ -1983,154 +2039,3 @@ function assertBound(value: number, min: number, max: number, name: string): voi
  * The catalog is built once, but an extension may change its active tools at any time, so each
  * request leaves out the Pi tools that are inactive right now. Their executors refuse as well.
  */
-function withActivePiTools(port: NativeModelPort, host: PiExtensionHost): NativeModelPort {
-  return new Proxy(port, {
-    get(target, property) {
-      if (property === "complete") return (request: Parameters<NativeModelPort["complete"]>[0]) => target.complete({ ...request, tools: request.tools.filter((tool) => host.isToolActive(tool.name)) })
-      const value: unknown = Reflect.get(target, property, target)
-      return typeof value === "function" ? value.bind(target) : value
-    },
-  })
-}
-
-/**
- * Restricts each model request's declared tools to core tools, `load_tools`, and any deferred
- * tools activated so far in the session. Host execution still sees the full policy-filtered set.
- */
-function withDeferredActiveTools(port: NativeModelPort, catalog: DeferredToolCatalog, fallbackSessionId?: string): NativeModelPort {
-  return new Proxy(port, {
-    get(target, property) {
-      if (property === "complete") {
-        return (request: Parameters<NativeModelPort["complete"]>[0]) => {
-          const active = catalog.activeTools(fallbackSessionId ?? request.sessionId)
-          return target.complete({ ...request, tools: active })
-        }
-      }
-      const value: unknown = Reflect.get(target, property, target)
-      return typeof value === "function" ? value.bind(target) : value
-    },
-  })
-}
-
-const TOOL_ERROR_RE = /("error"\s*:|^error:|\bexit[_ ]code"?\s*[:=]\s*[1-9]|\bFAILED\b)/i
-
-/**
- * Dynamically scales thinking effort per request using local complexity signals while keeping
- * a bounded cache of lazily-created ports keyed by `<modelId>:<thinking>`.
- */
-function withDynamicEffortAndTiering(
-  router: RoutedModelPort,
-  catalog: ModelCatalog,
-  cwd: string,
-  selection: ModelSelection,
-  effortOptions: DynamicThinkingOptions | undefined,
-  enableTiering: boolean,
-  savings?: TokenSavingsTracker,
-): NativeModelPort {
-  const portCache = new Map<string, NativeModelPort>()
-  const failuresBySession = new Map<string, number>()
-  let lastUsedPort: NativeModelPort | undefined
-
-  return new Proxy(router, {
-    get(target, property) {
-      if (property === "takeUsage") {
-        return () => {
-          const port = (lastUsedPort ?? router) as unknown
-          lastUsedPort = undefined
-          return isRecord(port) && typeof port.takeUsage === "function" ? port.takeUsage() : undefined
-        }
-      }
-      if (property === "complete") {
-        return async function* (request: Parameters<NativeModelPort["complete"]>[0]) {
-          const current = router.current
-          const sessionKey = request.sessionId ?? "default"
-          const last = request.messages.at(-1)
-          let consecutiveFailures = failuresBySession.get(sessionKey) ?? 0
-          if (last?.role === "user") {
-            consecutiveFailures = 0
-          } else if (last?.role === "tool") {
-            consecutiveFailures = TOOL_ERROR_RE.test(last.text.slice(0, 512)) ? consecutiveFailures + 1 : 0
-          }
-          if (failuresBySession.size >= 64 && !failuresBySession.has(sessionKey)) {
-            const oldest = failuresBySession.keys().next()
-            if (oldest.done !== true) failuresBySession.delete(oldest.value)
-          }
-          failuresBySession.set(sessionKey, consecutiveFailures)
-
-          let promptText = ""
-          for (let i = request.messages.length - 1; i >= 0; i -= 1) {
-            const msg = request.messages[i]
-            if (msg?.role === "user") {
-              promptText = msg.text
-              break
-            }
-          }
-          const complexity = classifyTurnComplexity({
-            promptText,
-            messageCount: request.messages.length,
-            consecutiveFailures,
-            hasPendingToolResult: last?.role === "tool",
-          })
-          const targetThinking: ThinkingLevel = effortOptions === undefined
-            ? current.thinking
-            : resolveDynamicThinking(current.thinking, complexity, effortOptions)
-          const tieredChoice = enableTiering
-            ? selectTieredModel(selection, catalog.list(), complexity, consecutiveFailures)
-            : undefined
-          const targetDescriptor = tieredChoice?.descriptor ?? current.descriptor
-          if (effortOptions !== undefined && THINKING_LEVELS.indexOf(targetThinking) < THINKING_LEVELS.indexOf(current.thinking)) {
-            savings?.recordEffortStepDown()
-          }
-          if (tieredChoice?.downgraded === true && targetDescriptor.id !== current.descriptor.id) {
-            savings?.recordTierDowngrade()
-          }
-          if (targetThinking === current.thinking && targetDescriptor.id === current.descriptor.id) {
-            lastUsedPort = router
-            const res = router.complete(request)
-            if (isRecord(res) && Symbol.asyncIterator in res) yield* res as AsyncIterable<import("@nifrajs/coding-agent").NativeModelChunk>
-            else yield { type: "response", response: await res }
-            return
-          }
-          const adapter = catalog.get(targetDescriptor.id)
-          if (adapter === undefined) {
-            lastUsedPort = router
-            const res = router.complete(request)
-            if (isRecord(res) && Symbol.asyncIterator in res) yield* res as AsyncIterable<import("@nifrajs/coding-agent").NativeModelChunk>
-            else yield { type: "response", response: await res }
-            return
-          }
-          const key = `${targetDescriptor.id}:${targetThinking}`
-          let overridePort = portCache.get(key)
-          if (overridePort === undefined) {
-            overridePort = await adapter.create({
-              cwd,
-              descriptor: targetDescriptor,
-              quality: current.quality,
-              thinking: targetThinking,
-              ...(request.signal === undefined ? {} : { signal: request.signal }),
-            })
-            if (portCache.size >= 8) {
-              const oldest = portCache.keys().next()
-              if (oldest.done !== true) portCache.delete(oldest.value)
-            }
-            portCache.set(key, overridePort)
-          }
-          lastUsedPort = overridePort
-          const res = overridePort.complete(request)
-          if (isRecord(res) && Symbol.asyncIterator in res) yield* res as AsyncIterable<import("@nifrajs/coding-agent").NativeModelChunk>
-          else yield { type: "response", response: await res }
-        }
-      }
-      const value: unknown = Reflect.get(target, property, target)
-      return typeof value === "function" ? value.bind(target) : value
-    },
-  })
-}
-
-/** A coding tool's mark of where its own conversation stands, if it keeps one. */
-function vendorMarkOf(backend: AgentBackend, sessionId: string): VendorMark | undefined {
-  const mark = (backend as { readonly vendorMark?: unknown }).vendorMark
-  if (typeof mark !== "function") return undefined
-  const value: unknown = mark.call(backend, sessionId)
-  return isVendorMark(value) ? value : undefined
-}

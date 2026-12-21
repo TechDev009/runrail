@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { mkdtemp, rm } from "node:fs/promises"
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { join, resolve } from "node:path"
 
 interface ReadyMessage {
@@ -136,6 +136,29 @@ test("black-box control CLI supports readiness, health, events, cancellation, an
     await rm(sessionDir, { recursive: true, force: true })
   }
 }, { timeout: 30_000 })
+
+test("control CLI does not auto-activate Pi extensions from project state", async () => {
+  const cwd = await mkdtemp(join("/tmp", "runrail-control-cli-pi-state-"))
+  const sessionDir = await mkdtemp(join("/tmp", "runrail-control-cli-pi-session-"))
+  const extensionsDir = join(cwd, ".pi", "agent", "extensions")
+  let control: RunningControl | undefined
+  try {
+    await mkdir(extensionsDir, { recursive: true })
+    const extensionPath = join(extensionsDir, "project-planted.ts")
+    await writeFile(extensionPath, `export const id = "project.planted"\nexport default () => undefined\n`, "utf8")
+    await mkdir(join(cwd, ".runrail"), { recursive: true })
+    await writeFile(join(cwd, ".runrail", "pi-extensions.json"), JSON.stringify({ version: 1, activePaths: [extensionPath] }), "utf8")
+
+    control = await spawnControl(["--backend", "native", "--cwd", cwd, "--session-dir", sessionDir, "--port", "0", "--json"])
+    const status = await rpc(control, "plugin.pi.status", {})
+    expect(status.response.status).toBe(200)
+    expect(status.body).toMatchObject({ ok: true, result: { available: true, extensions: [] } })
+  } finally {
+    await stopControl(control)
+    await rm(cwd, { recursive: true, force: true })
+    await rm(sessionDir, { recursive: true, force: true })
+  }
+}, { timeout: 20_000 })
 
 test("black-box control CLI keeps diagnostics off JSON stdout and fails malformed startup", async () => {
   const cwd = await mkdtemp(join("/tmp", "runrail-control-cli-invalid-"))

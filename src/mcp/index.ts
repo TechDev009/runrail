@@ -52,3 +52,28 @@ export { runMcpStdioServer, runRunrailMcpServer } from "./stdio.ts"
 export type { McpStdioServerOptions } from "./stdio.ts"
 export { McpHttpTransport, createMcpHttpTransport } from "./http.ts"
 export type { McpHttpTransportOptions } from "./http.ts"
+export {
+  DEFAULT_MCP_REGISTRY_URL,
+  McpRegistryError,
+  deriveMcpServerName,
+  searchMcpRegistry,
+  validateMcpRegistryUrl,
+} from "./registry.ts"
+export type {
+  McpRegistrySearchResult,
+  McpRegistryServer,
+  SearchMcpRegistryOptions,
+} from "./registry.ts"
+export {
+  McpInstallError,
+  installMcpServer,
+  listInstalledMcpServers,
+  mcpServersFileForScope,
+  uninstallMcpServer,
+} from "./installer.ts"
+export type {
+  InstallMcpServerOptions,
+  InstalledMcpServerRecord,
+  McpInstallScope,
+  UninstallMcpServerOptions,
+} from "./installer.ts"

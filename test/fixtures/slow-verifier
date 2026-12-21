@@ -1,3 +1,5 @@
 #!/usr/bin/env bun
 
-await new Promise(() => {})
+await new Promise<void>(() => {
+  setTimeout(() => {}, 60_000)
+})

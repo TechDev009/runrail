@@ -4,6 +4,25 @@ All notable changes to Runrail will be documented here.
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-21
+
+- Add account-wide and remote GitHub issue search via `git.issue.search` on the
+  system/app-wide engine, reusing `gh` GraphQL search and validation helpers.
+- Add MCP relay and Pi integration support with unit test coverage.
+- Pin the public `@nifrajs/*` packages and Nifra starter to 5.20.0, and update
+  the Pi compatibility target to 1.10.0.
+- Add read-only Pi package migration plans and a bounded Pi extension host status
+  RPC for desktop clients, including configured project and user Pi packages.
+- Add bounded public npm package search and explicit project-local Pi CLI package
+  installation plus approved project- and user-scoped removal through the
+  native control RPC.
+- Add Orca plugin catalogs, hash-verified approved installs, bounded plugin state,
+  themes and syntaxes, terminal-only harness contributions, and a capability-gated
+  host bridge for storage, settings, workspace reads, and sandboxed panels.
+- Add bounded MCP Registry discovery and install flows, a curated skills catalog
+  with verified installs, and load installed MCP servers when native sessions start.
+- Update session, CLI, and Codex app-server bridge integration.
+
 ## [0.6.0] - 2026-12-19
 
 - Add read-only FCG language-server features to Code Mode, including
