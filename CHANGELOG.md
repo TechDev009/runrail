@@ -4,6 +4,9 @@ All notable changes to Runrail will be documented here.
 
 ## [Unreleased]
 
+- Give a workflow agent step with `handoff` the final answers of the agent steps
+  before it. The field was accepted but never used.
+
 ## [0.7.0] - 2026-12-21
 
 - Add account-wide and remote GitHub issue search via `git.issue.search` on the
