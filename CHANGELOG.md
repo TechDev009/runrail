@@ -4,8 +4,24 @@ All notable changes to Runrail will be documented here.
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-22
+
+- Add first-party Fast Code Graph (`fcg`) support: native sessions get its
+  read-only MCP tools and default Code-Mode handlers when `fcg` is installed.
+  This is on by default; `--no-fcg` or `RUNRAIL_FCG=off` turns it off.
+- Update the Code-Mode `fcg` client for `fcg` 0.9.0 and add `plan`, `audit`,
+  `clones` and `query`.
+- Add council planning to setups: 2 to 4 read-only seats plan in parallel and a
+  synthesizer combines their plans before approval.
 - Give a workflow agent step with `handoff` the final answers of the agent steps
-  before it. The field was accepted but never used.
+  before it.
+- Add `runrail agent-cli` to validate workflows and setups, export a workflow
+  graph, and manage worktrees.
+- Run the workflow `source-sync` step, failing the run when the source cannot be
+  read.
+- Add `runrail raw-cli`, an opt-in terminal-only launcher that runs a tool with
+  no approvals and no evidence, and only with
+  `--allow-no-approvals-no-evidence`.
 
 ## [0.7.0] - 2026-12-21
 
