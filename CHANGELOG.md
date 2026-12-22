@@ -17,6 +17,8 @@ All notable changes to Runrail will be documented here.
   before it.
 - Add `runrail agent-cli` to validate workflows and setups, export a workflow
   graph, and manage worktrees.
+- Run the workflow `source-sync` step, failing the run when the source cannot be
+  read.
 - Add `runrail raw-cli`, an opt-in terminal-only launcher that runs a tool with
   no approvals and no evidence, and only with
   `--allow-no-approvals-no-evidence`.
