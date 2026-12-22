@@ -66,6 +66,8 @@ export async function workflowRpc(services: ControlServices, root: string, metho
   const runId = (): string => (typeof params.runId === "string" && params.runId.length <= 80 ? params.runId : invalid("runId is required"))
   // A setup step names a setup this project can run.
   const known = async (workflow: Workflow): Promise<Workflow> => {
+    // Nothing polls Linear yet: such a workflow would save, show as on, and never run.
+    if (workflow.trigger.kind === "linear-issue-assigned" || workflow.trigger.kind === "linear-issue-labeled") throw new WorkflowError("WORKFLOW_INVALID", "Linear issue triggers are not available yet")
     for (const step of workflow.steps) if (step.kind === "setup") await services.setups.get(step.setupId)
     return workflow
   }

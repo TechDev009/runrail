@@ -8,7 +8,9 @@ export function pullRequestRef(value: unknown): PullRequestRef[] {
   if (typeof item.number !== "number" || !Number.isSafeInteger(item.number) || item.number < 1) return []
   const title = typeof item.title === "string" ? item.title.replace(/[\r\n]+/g, " ").slice(0, 200) : undefined
   const url = typeof item.url === "string" && /^https:\/\/[^\s]{1,500}$/.test(item.url) ? item.url : undefined
-  const head = typeof item.headRefOid === "string" && /^[0-9a-f]{40,64}$/.test(item.headRefOid) ? item.headRefOid : undefined
+  // `gh` says `headRefOid`; a client handing back a ref it was given says `head`.
+  const tip = item.headRefOid ?? item.head
+  const head = typeof tip === "string" && /^[0-9a-f]{40,64}$/.test(tip) ? tip : undefined
   const lines = [item.additions, item.deletions].every((value) => typeof value === "number" && Number.isFinite(value) && value >= 0) ? (item.additions as number) + (item.deletions as number) : undefined
   return [{ number: item.number, ...(title === undefined ? {} : { title }), ...(url === undefined ? {} : { url }), ...(head === undefined ? {} : { head }), ...(item.isDraft === true ? { draft: true } : {}), ...(lines === undefined ? {} : { changed: lines }) }]
 }
