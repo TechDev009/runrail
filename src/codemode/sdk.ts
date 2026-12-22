@@ -385,23 +385,25 @@ export const CODE_MODE_SDK_DTS = `type Loc={path:string;line:number;col:number;e
 type CallItem={name:string;kind:string;detail?:string;path:string;line:number;col:number};
 type Q={queued:true;proposalIndex:number};
 type U=Promise<unknown>;
+type R={symbol:string;path:string;line:number};
+type P={pathPrefix?:string;limit?:number;maxTokens?:number};
 declare const sdk:{
 fcg:{
 find(q:string,o?:{kind?:string;pathPrefix?:string;compact?:boolean;exact?:boolean;limit?:number;maxTokens?:number}):Promise<{symbol:string;kind:string;path:string;line:number;column?:number}[]>;
 outline(p:string[],o?:{depth?:1|2;compact?:boolean;maxTokens?:number}):U;
 explore(q:string,o?:{pathPrefix?:string;maxEntries?:number;hops?:number;includeTests?:boolean;maxTokens?:number}):Promise<{query:string;text:string;truncated?:boolean}>;
-impact(s:string,o?:{direction?:"callers"|"callees"|"both";includeTests?:boolean;maxHops?:number;bundle?:boolean;maxTokens?:number}):Promise<{symbol:string;callers:{symbol:string;path:string;line:number}[];callees?:{symbol:string;path:string;line:number}[];totalCallers:number;bundleText?:string}>;
+impact(s:string,o?:{direction?:"callers"|"callees"|"both";includeTests?:boolean;maxHops?:number;bundle?:boolean;maxTokens?:number}):Promise<{symbol:string;callers:R[];callees?:R[];totalCallers:number;bundleText?:string}>;
 slice(p:string,a:number,b:number):Promise<string>;
 sliceMany(s:string[],o?:{contextLines?:number;maxTokens?:number}):Promise<string>;
 trace(a:string,b:string,o?:{maxDepth?:number}):Promise<string[]>;
 plan(t:string,o?:{hops?:number;includeTests?:boolean;maxTokens?:number}):U;
-audit(o?:{pathPrefix?:string;includeTests?:boolean;limit?:number;maxTokens?:number}):U;
-clones(o?:{pathPrefix?:string;minNodes?:number;limit?:number;maxTokens?:number}):U;
-query(pat:string,o?:{pathPrefix?:string;limit?:number;maxTokens?:number}):U;
+audit(o?:P&{includeTests?:boolean}):U;
+clones(o?:P&{minNodes?:number}):U;
+query(pat:string,o?:P):U;
 affected(r?:string):Promise<string[]>;
 diff(o?:{paths?:string[];ref?:string;context?:number;summary?:boolean;maxTokens?:number}):U;
 review(o?:{ref?:string;hops?:number;markdown?:boolean}):U;
-refs(t:string,o?:{pathPrefix?:string;access?:"all"|"write"|"read"|"decl";limit?:number;maxTokens?:number}):U;
+refs(t:string,o?:P&{access?:"all"|"write"|"read"|"decl"}):U;
 conflicts(o?:{paths?:string[];context?:number;maxTokens?:number}):U;
 overlap(o?:{peer?:string;includeTests?:boolean;maxTokens?:number}):U;
 stats():U;
