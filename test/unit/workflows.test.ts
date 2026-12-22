@@ -603,3 +603,10 @@ test("a step with a handoff is given what the earlier agent steps answered, and 
   expect(prompts[3]).toContain("## Plan\n\n1. Edit a.ts")
   expect(prompts[3]).toContain("## Build\n\nEdited a.ts")
 })
+
+test("a pull request ref keeps its head commit when a client hands it back", () => {
+  const head = "a".repeat(40)
+  const [fromGh] = pullRequestRef({ number: 7, headRefOid: head })
+  expect(fromGh?.head).toBe(head)
+  expect(pullRequestRef(fromGh)[0]?.head).toBe(head)
+})

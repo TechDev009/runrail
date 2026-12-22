@@ -397,6 +397,15 @@ async function serveControl(
       project: await resolveProjectKey(workspaceRoot),
       setups: { get: (id) => setups.runnable(id) },
       setupRuns,
+      syncSource: async (id) => {
+        const failed = (reason: string) => new WorkflowError("WORKFLOW_SOURCE_SYNC_FAILED", reason)
+        const source = await services.memory.open().sources.sync(id).catch((error: unknown) => {
+          throw failed(error instanceof MemoryError ? error.message : "the source could not be read")
+        })
+        // `sync` records a failed read on the source instead of throwing.
+        if (source.lastSync?.ok !== true) throw failed(source.lastSync?.error ?? "the source could not be read")
+        return { note: `synced ${source.name}: ${String(source.lastSync.added)} added, ${String(source.lastSync.removed)} removed` }
+      },
       memory: {
         recall: (query, scopes, limit) => services.memory.open().recall(query, scopes, limit),
       },

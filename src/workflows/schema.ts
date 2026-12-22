@@ -110,6 +110,7 @@ export class WorkflowError extends Error {
       | "WORKFLOW_RUNNING"
       | "WORKFLOW_RATE_LIMITED"
       | "WORKFLOW_RUN_NOT_FOUND"
+      | "WORKFLOW_SOURCE_SYNC_FAILED"
       | "WORKFLOW_RUN_NOT_WAITING"
       | "WORKFLOW_STORE_FAILED",
     message: string,

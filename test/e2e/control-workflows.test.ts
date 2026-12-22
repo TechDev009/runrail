@@ -41,6 +41,7 @@ async function start(home: string) {
     githubCli: false,
     setupsPath: join(home, "setups.json"),
     workflowsPath: join(home, "workflows.json"),
+    memoryDir: join(home, "memory"),
   })
   cleanup.push(() => running.handle.stop())
   const rpc = async (method: string, params: Readonly<Record<string, unknown>> = {}): Promise<{ readonly status: number; readonly body: any }> => {
@@ -154,4 +155,28 @@ test("workflows: a run's agent step is a setup run the desktop answers, in the c
   const [record] = (await rpc("workflow.get", { id: "check-in" })).body.result.runs
   expect(record).toMatchObject({ runId: started.runId, state: "succeeded", steps: [{ id: "look", status: "done" }, { id: "tests", status: "done", note: "passed 2 of 2" }, { id: "ok", status: "done" }, { id: "say", status: "done" }] })
   expect(JSON.stringify(record)).not.toContain("Hello")
+})
+
+test("workflows: a source-sync step syncs a memory source, a source it cannot find fails the run, and a Linear trigger is refused", async () => {
+  const home = await tempDir("runrail-workflows-home-")
+  const notes = await tempDir("runrail-workflows-notes-")
+  await writeFile(join(notes, "deploy.md"), "Deploys run from main after the tests pass.\n")
+  const { rpc } = await start(home)
+  const source = (await rpc("memory.source.add", { kind: "folder", scope: "project", target: notes, name: "notes" })).body.result
+  const run = async (id: string, sourceId: string) => {
+    await rpc("workflow.save", { workflow: { id, name: id, where: "checkout", steps: [{ id: "sync", kind: "source-sync", title: "Sync", source: sourceId }] } })
+    const { runId } = (await rpc("workflow.run.start", { id })).body.result
+    for (;;) {
+      const status = (await rpc("workflow.run.status", { runId })).body.result
+      if (status.state !== "running") return status
+      await Bun.sleep(25)
+    }
+  }
+  expect(await run("good", source.id)).toMatchObject({ state: "succeeded", steps: [{ status: "done", note: "synced notes: 1 added, 0 removed" }] })
+  expect(await run("bad", "src-missing")).toMatchObject({ state: "failed", error: { code: "WORKFLOW_SOURCE_SYNC_FAILED" } })
+
+  for (const kind of ["linear-issue-assigned", "linear-issue-labeled"]) {
+    const refused = await rpc("workflow.save", { workflow: { id: "linear", name: "Linear", trigger: { kind }, steps: [{ id: "a", kind: "agent", title: "A", prompt: "p", runsOn: role }] } })
+    expect(refused).toMatchObject({ status: 400, body: { error: { code: "CONTROL_WORKFLOW_INVALID" } } })
+  }
 })
