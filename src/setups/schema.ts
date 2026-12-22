@@ -10,7 +10,7 @@ export type SetupEffort = (typeof SETUP_EFFORTS)[number]
 /** What a role may do in the worktree. The planner and reviewer always run read only. */
 export const SETUP_ACCESS = ["ask", "auto-edit", "auto", "full"] as const
 export type SetupAccess = (typeof SETUP_ACCESS)[number]
-export const SETUP_ROLES = ["planner", "executor", "reviewer"] as const
+export const SETUP_ROLES = ["planner", "executor", "reviewer", "synthesizer"] as const
 export type SetupRoleName = (typeof SETUP_ROLES)[number]
 
 export interface SetupRole {
@@ -43,13 +43,21 @@ export interface Setup {
   readonly id: string
   readonly name: string
   readonly description?: string
-  readonly roles: { readonly planner?: SetupRole; readonly executor: SetupRole; readonly reviewer?: SetupRole }
+  readonly roles: {
+    readonly planner?: SetupRole
+    /** Parallel read-only council seats (2..4) whose plans are synthesized before approval. */
+    readonly council?: readonly SetupRole[]
+    /** Combines council plans into a single SetupPlan; defaults to planner or first council seat. */
+    readonly synthesizer?: SetupRole
+    readonly executor: SetupRole
+    readonly reviewer?: SetupRole
+  }
   readonly rules: SetupRules
 }
 
 export class SetupError extends Error {
   constructor(
-    readonly code: "SETUP_INVALID" | "SETUP_NOT_FOUND" | "SETUP_READ_ONLY" | "SETUP_LIMIT" | "SETUP_RUN_NOT_FOUND" | "SETUP_RUN_NOT_WAITING" | "SETUP_STORE_FAILED" | "SETUP_UNTRUSTED",
+    readonly code: "SETUP_INVALID" | "SETUP_NOT_FOUND" | "SETUP_READ_ONLY" | "SETUP_LIMIT" | "SETUP_RUN_NOT_FOUND" | "SETUP_RUN_NOT_WAITING" | "SETUP_STORE_FAILED" | "SETUP_UNTRUSTED" | "SETUP_COUNCIL_QUORUM",
     message: string,
   ) {
     super(message)
@@ -60,6 +68,8 @@ export class SetupError extends Error {
 export const SETUP_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
 export const MAX_SETUPS = 64
 export const MAX_REVIEW_ROUNDS = 5
+export const MIN_COUNCIL_SEATS = 2
+export const MAX_COUNCIL_SEATS = 4
 export const DEFAULT_BUDGET: SetupBudget = Object.freeze({ maxTurns: 40, maxMinutes: 120 })
 export const MAX_BUDGET_TOKENS = 1_000_000_000
 const MODEL = /^[^\0\r\n]{1,200}$/
@@ -112,6 +122,14 @@ export function parseSetup(value: unknown): Setup {
   const reviewRounds = whole(rules.reviewRounds, 0, MAX_REVIEW_ROUNDS, "setup.rules.reviewRounds", 1)
   const reviewer = roles.reviewer === undefined ? undefined : parseSetupRole(roles.reviewer, "setup.roles.reviewer")
   if (reviewRounds > 0 && reviewer === undefined) invalid("review rounds need a reviewer")
+  let council: readonly SetupRole[] | undefined
+  if (roles.council !== undefined) {
+    if (!Array.isArray(roles.council) || roles.council.length < MIN_COUNCIL_SEATS || roles.council.length > MAX_COUNCIL_SEATS) {
+      invalid(`setup.roles.council must list ${String(MIN_COUNCIL_SEATS)} to ${String(MAX_COUNCIL_SEATS)} seats`)
+    }
+    council = Object.freeze(roles.council.map((seat, index) => parseSetupRole(seat, `setup.roles.council[${String(index)}]`)))
+  }
+  const synthesizer = roles.synthesizer === undefined ? undefined : parseSetupRole(roles.synthesizer, "setup.roles.synthesizer")
   const check = rules.check === undefined ? undefined : text(rules.check, "setup.rules.check", 4_000)
   return Object.freeze({
     id: item.id,
@@ -119,11 +137,13 @@ export function parseSetup(value: unknown): Setup {
     ...(item.description === undefined ? {} : { description: text(item.description, "setup.description", 500) }),
     roles: Object.freeze({
       ...(roles.planner === undefined ? {} : { planner: parseSetupRole(roles.planner, "setup.roles.planner") }),
+      ...(council === undefined ? {} : { council }),
+      ...(synthesizer === undefined ? {} : { synthesizer }),
       executor: parseSetupRole(roles.executor, "setup.roles.executor"),
       ...(reviewer === undefined ? {} : { reviewer }),
     }),
     rules: Object.freeze({
-      approvePlan: rules.approvePlan === undefined ? roles.planner !== undefined : rules.approvePlan === true,
+      approvePlan: rules.approvePlan === undefined ? (roles.planner !== undefined || council !== undefined) : rules.approvePlan === true,
       reviewRounds,
       ...(check === undefined ? {} : { check }),
       budget: Object.freeze({

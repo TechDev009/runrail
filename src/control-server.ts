@@ -585,6 +585,7 @@ async function serveControl(
       "harness.status": "available",
       "claude.sdk": "available",
       nifra: "available",
+      fcg: "available",
       background: "available",
       browser: browserBridge === undefined ? "configurable" : "available",
       "threads.tools": threadsBridge === undefined ? "configurable" : "available",
@@ -1984,6 +1985,8 @@ async function dispatch(
     }
     case "nifra.status":
       return controller.session.nifraUse()
+    case "fcg.status":
+      return controller.session.fcgUse()
     case "mcp.check": {
       const name = requireBoundedString(params.name, "server name", 32)
       if (!MCP_SERVER_NAME.test(name)) throw new ControlRpcError("CONTROL_INVALID_INPUT", 400, "server name is invalid")

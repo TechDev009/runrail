@@ -5,7 +5,7 @@ import type { RunPlan } from "@nifrajs/agent-protocol"
 import { readBoundedText } from "../runtime/bounded-read.ts"
 import type { CheckResult } from "../check/run.ts"
 import { RunrailPlanRunner } from "../plan-runner.ts"
-import { PLAN_FORMAT, parsePlanBlock, parseSetup, planOf, SetupError, type Setup, type SetupAccess, type SetupPlan, type SetupRole, type SetupRoleName } from "./schema.ts"
+import { MIN_COUNCIL_SEATS, PLAN_FORMAT, parsePlanBlock, parseSetup, planOf, SetupError, type Setup, type SetupAccess, type SetupPlan, type SetupRole, type SetupRoleName } from "./schema.ts"
 
 /**
  * A setup run: plan, approve, execute step by step with a check after each, then review
@@ -66,7 +66,14 @@ export interface SetupApproval {
 }
 
 export type SetupRunState = "running" | "waiting" | "succeeded" | "failed" | "stopped"
-export type SetupStepKind = "plan" | "approve" | "step" | "check" | "review" | "fix"
+export type SetupStepKind = "council" | "synthesize" | "plan" | "approve" | "step" | "check" | "review" | "fix"
+
+export interface CouncilSeatResult {
+  readonly seat: number
+  readonly status: "done" | "failed"
+  readonly plan?: SetupPlan
+  readonly error?: string
+}
 
 export interface SetupRunStep {
   readonly id: string
@@ -103,6 +110,7 @@ export interface SetupRunStatus {
   /** It works in the project's checkout, not a worktree. */
   readonly checkout?: true
   readonly plan?: SetupPlan
+  readonly councilResults?: readonly CouncilSeatResult[]
   readonly steps: readonly SetupRunStep[]
   readonly waiting?: SetupWaiting
   readonly error?: { readonly code: string; readonly message: string }
@@ -159,6 +167,7 @@ interface Run {
   readonly threadTokens: Map<string, number>
   worktree?: string
   plan?: SetupPlan
+  councilResults?: CouncilSeatResult[]
   steps: SetupRunStep[]
   waiting?: SetupWaiting
   resolve?: (value: SetupTurnAnswer | SetupApproval) => void
@@ -286,6 +295,7 @@ export class SetupRuns {
       ...(run.worktree === undefined ? {} : { worktree: run.worktree }),
       ...(run.checkout ? { checkout: true as const } : {}),
       ...(run.plan === undefined ? {} : { plan: run.plan }),
+      ...(run.councilResults === undefined ? {} : { councilResults: run.councilResults }),
       steps: run.steps.map((step) => ({ ...step })),
       ...(run.waiting === undefined ? {} : { waiting: run.waiting }),
       ...(run.error === undefined ? {} : { error: run.error }),
@@ -453,8 +463,10 @@ export class SetupRuns {
       }
     }
 
+    const hasCouncil = run.setup.roles.council !== undefined && run.setup.roles.council.length >= MIN_COUNCIL_SEATS
     const plan = new RunrailPlanRunner({
       catalog: {
+        "setup.council": { kind: "task", run: async () => this.#council(run, step, port, signal) },
         "setup.plan": { kind: "task", run: async () => this.#plan(run, step, turn) },
         "setup.approve": { kind: "task", run: async () => this.#approve(run, step, turn) },
         "setup.execute": { kind: "task", run: async () => this.#steps(run, step, turn, check) },
@@ -467,8 +479,8 @@ export class SetupRuns {
         kind: "sequence",
         children: [
           // A continued run skips what it already did.
-          ...(run.setup.roles.planner === undefined || run.plan !== undefined ? [] : [{ id: "plan", kind: "task" as const, step: "setup.plan" }]),
-          ...(run.setup.roles.planner !== undefined && run.setup.rules.approvePlan && !run.approved ? [{ id: "approve", kind: "task" as const, step: "setup.approve" }] : []),
+          ...(hasCouncil && run.plan === undefined ? [{ id: "council", kind: "task" as const, step: "setup.council" }] : !hasCouncil && run.setup.roles.planner !== undefined && run.plan === undefined ? [{ id: "plan", kind: "task" as const, step: "setup.plan" }] : []),
+          ...((hasCouncil || run.setup.roles.planner !== undefined) && run.setup.rules.approvePlan && !run.approved ? [{ id: "approve", kind: "task" as const, step: "setup.approve" }] : []),
           { id: "execute", kind: "task" as const, step: "setup.execute" },
           ...(run.setup.rules.reviewRounds > 0 ? [{ id: "review", kind: "task" as const, step: "setup.review" }] : []),
         ],
@@ -505,6 +517,103 @@ export class SetupRuns {
       else if (!run.controller.signal.aborted) run.error ??= { code: "SETUP_FAILED", message: "the run failed" }
       throw error
     }
+  }
+
+  #council(run: Run, step: StepFn, port: SetupTurnPort, signal: AbortSignal): Promise<void> {
+    return this.#guard(run, async () => {
+      const seats = run.setup.roles.council ?? []
+      const budget = run.setup.rules.budget
+      if (run.turns + MIN_COUNCIL_SEATS > budget.maxTurns) {
+        throw new RunStopped("SETUP_BUDGET", `the run budget (${String(budget.maxTurns)} turns) cannot fit the council quorum`)
+      }
+      const entry = step("council", `Council (${String(seats.length)} seats)`, "planner")
+      const settled = await Promise.allSettled(
+        seats.map(async (seatRole, index): Promise<CouncilSeatResult> => {
+          run.turns += 1
+          const threadKey = `${run.id}:council:${String(index)}`
+          const answer = await port.turn(
+            run.id,
+            {
+              stepId: `${entry.id}-c${String(index)}`,
+              role: "planner",
+              thread: threadKey,
+              runsOn: seatRole,
+              mode: "plan",
+              access: "ask",
+              title: `${run.setup.name}: council #${String(index + 1)}`,
+              prompt: planPrompt(run.task),
+              ...(run.given === undefined ? {} : { worktree: run.given }),
+              ...(run.checkout ? { checkout: true as const } : {}),
+            },
+            signal,
+          )
+          if (answer.worktree !== undefined) run.worktree ??= answer.worktree
+          if (answer.tokens !== undefined) run.threadTokens.set(threadKey, Math.max(answer.tokens, run.threadTokens.get(threadKey) ?? 0))
+          if (!answer.ok) return { seat: index, status: "failed", error: answer.error ?? "turn failed" }
+          const parsed = parsePlanBlock(answer.text ?? "")
+          if (parsed === undefined) return { seat: index, status: "failed", error: "missing plan block" }
+          return { seat: index, status: "done", plan: parsed }
+        }),
+      )
+      const results: CouncilSeatResult[] = settled.map((item, seat) =>
+        item.status === "fulfilled" ? item.value : { seat, status: "failed", error: item.reason instanceof Error ? item.reason.message : "seat failed" },
+      )
+      run.councilResults = results
+      const valid = results.filter((r): r is CouncilSeatResult & { readonly plan: SetupPlan } => r.status === "done" && r.plan !== undefined)
+      if (valid.length < MIN_COUNCIL_SEATS) {
+        entry.status = "failed"
+        entry.note = `${String(valid.length)}/${String(seats.length)} plans`
+        this.#save(run)
+        throw new RunStopped("SETUP_COUNCIL_QUORUM", `council reached only ${String(valid.length)} of ${String(MIN_COUNCIL_SEATS)} required plans`)
+      }
+      entry.status = "done"
+      entry.note = `${String(valid.length)}/${String(seats.length)} plans`
+      this.#save(run)
+      const synthRole = run.setup.roles.synthesizer ?? run.setup.roles.planner ?? seats[0]!
+      if (run.turns >= budget.maxTurns) {
+        throw new RunStopped("SETUP_BUDGET", `the run reached its budget of ${String(budget.maxTurns)} turns`)
+      }
+      const synthEntry = step("synthesize", "Synthesize council plans", "synthesizer")
+      run.turns += 1
+      const synthThread = `${run.id}:synthesizer`
+      const synthPrompt = [
+        "You are synthesizing independent plans from multiple reviewers into one cohesive, actionable plan. Do not edit files.",
+        "Task:",
+        run.task,
+        "",
+        ...valid.map((r) => `## Seat ${String(r.seat + 1)}\n${JSON.stringify(r.plan)}`),
+        "",
+        "Reconcile disagreements, drop redundant steps, and output a single unified plan.",
+        "",
+        PLAN_FORMAT,
+      ].join("\n")
+      const synthAnswer = await port.turn(
+        run.id,
+        {
+          stepId: `${synthEntry.id}-synth`,
+          role: "synthesizer",
+          thread: synthThread,
+          runsOn: synthRole,
+          mode: "plan",
+          access: "ask",
+          title: `${run.setup.name}: synthesizer`,
+          prompt: synthPrompt,
+          ...(run.given === undefined ? {} : { worktree: run.given }),
+          ...(run.checkout ? { checkout: true as const } : {}),
+        },
+        signal,
+      )
+      if (synthAnswer.tokens !== undefined) run.threadTokens.set(synthThread, Math.max(synthAnswer.tokens, run.threadTokens.get(synthThread) ?? 0))
+      const synthesized = synthAnswer.ok ? parsePlanBlock(synthAnswer.text ?? "") : undefined
+      if (synthesized === undefined) {
+        synthEntry.status = "failed"
+        throw new RunStopped("SETUP_PLAN_FORMAT", "the synthesizer did not end with a plan in the expected format")
+      }
+      run.plan = synthesized
+      synthEntry.status = "done"
+      synthEntry.note = `${String(synthesized.steps.length)} step${synthesized.steps.length === 1 ? "" : "s"}`
+      this.#save(run)
+    })
   }
 
   #plan(run: Run, step: StepFn, turn: TurnFn): Promise<void> {
@@ -674,9 +783,10 @@ function savedRecord(run: Run, root: string | undefined, now: number): Record<st
   }
 }
 
-const STEP_KINDS: ReadonlySet<unknown> = new Set(["plan", "approve", "step", "check", "review", "fix"])
+const STEP_KINDS: ReadonlySet<unknown> = new Set(["council", "synthesize", "plan", "approve", "step", "check", "review", "fix"])
 const STEP_STATES: ReadonlySet<unknown> = new Set(["running", "done", "failed", "skipped"])
-const ROLE_NAMES: ReadonlySet<unknown> = new Set(["planner", "executor", "reviewer"])
+const ROLE_NAMES: ReadonlySet<unknown> = new Set(["planner", "executor", "reviewer", "synthesizer"])
+const VALID_THREAD_SUFFIX = /^(?:planner|executor|reviewer|synthesizer|council:[0-3])$/
 
 const count = (value: unknown, max: number): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value <= max
 const line = (value: unknown, max: number): value is string => typeof value === "string" && value.length <= max && !value.includes("\0")
@@ -697,7 +807,7 @@ function savedRun(value: unknown, runId: string, root: string | undefined): Save
   const tokens = item.threadTokens
   if (tokens === null || typeof tokens !== "object" || Array.isArray(tokens)) return undefined
   const threadTokens = Object.entries(tokens as Record<string, unknown>)
-  if (threadTokens.length > ROLE_NAMES.size || !threadTokens.every(([thread, used]) => ROLE_NAMES.has(thread.slice(runId.length + 1)) && thread.startsWith(`${runId}:`) && count(used, Number.MAX_SAFE_INTEGER))) return undefined
+  if (threadTokens.length > 8 || !threadTokens.every(([thread, used]) => thread.startsWith(`${runId}:`) && VALID_THREAD_SUFFIX.test(thread.slice(runId.length + 1)) && count(used, Number.MAX_SAFE_INTEGER))) return undefined
   if (item.worktree !== undefined && (typeof item.worktree !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(item.worktree))) return undefined
   const plan = item.plan === undefined ? undefined : item.plan !== null && typeof item.plan === "object" && !Array.isArray(item.plan) ? planOf(item.plan as Record<string, unknown>) : undefined
   if (item.plan !== undefined && plan === undefined) return undefined

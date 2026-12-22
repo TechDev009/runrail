@@ -24,6 +24,10 @@ export type WorkflowTrigger =
   | { readonly kind: "pr-opened" }
   /** A GitHub issue is opened in this project's repository (optionally filtered by labels). */
   | { readonly kind: "github-issue-opened"; readonly labels?: readonly string[] }
+  /** A Linear issue is assigned to the person (optionally scoped to a team key). */
+  | { readonly kind: "linear-issue-assigned"; readonly team?: string }
+  /** A Linear issue receives one of the configured labels. */
+  | { readonly kind: "linear-issue-labeled"; readonly labels?: readonly string[] }
   /** A call to the workflow's own link, which the desktop serves on the person's tailnet. */
   | { readonly kind: "webhook" }
 
@@ -33,8 +37,10 @@ export interface WorkflowRolesConfig {
   readonly reviewer?: SetupRole
 }
 
+export type WorkflowStepHandoff = { readonly mode: "portable" | "carryover" }
+
 export type WorkflowStep =
-  | { readonly id: string; readonly kind: "agent"; readonly title: string; readonly prompt: string; readonly runsOn: SetupRole; readonly readOnly?: true }
+  | { readonly id: string; readonly kind: "agent"; readonly title: string; readonly prompt: string; readonly runsOn: SetupRole; readonly readOnly?: true; readonly handoff?: WorkflowStepHandoff }
   | { readonly id: string; readonly kind: "setup"; readonly title: string; readonly setupId: string; readonly task: string }
   | {
       readonly id: string
@@ -49,6 +55,7 @@ export type WorkflowStep =
   | { readonly id: string; readonly kind: "check"; readonly title: string; readonly command: string; readonly repeat: number; readonly timeoutMinutes: number; readonly retry?: { readonly step: string; readonly times: number } }
   | { readonly id: string; readonly kind: "decision"; readonly title: string; readonly question: string; readonly stopWhen: "yes" | "no" }
   | { readonly id: string; readonly kind: "approval"; readonly title: string; readonly detail?: string }
+  | { readonly id: string; readonly kind: "source-sync"; readonly title: string; readonly source: string }
   | { readonly id: string; readonly kind: "action"; readonly title: string; readonly action: "open-pr"; readonly draft: boolean }
   | { readonly id: string; readonly kind: "action"; readonly title: string; readonly action: "notify"; readonly text: string }
   | { readonly id: string; readonly kind: "action"; readonly title: string; readonly action: "slack"; readonly channel: string; readonly text: string }
@@ -197,10 +204,18 @@ export function parseTrigger(value: unknown): WorkflowTrigger {
       const labels = parseIssueLabels(item.labels, "trigger.labels")
       return { kind: "github-issue-opened", ...(labels === undefined ? {} : { labels }) }
     }
+    case "linear-issue-assigned": {
+      const team = item.team === undefined ? undefined : typeof item.team === "string" && /^[A-Z][A-Z0-9]{0,15}$/.test(item.team.trim()) ? item.team.trim() : invalid("trigger.team must be a Linear team key")
+      return { kind: "linear-issue-assigned", ...(team === undefined ? {} : { team }) }
+    }
+    case "linear-issue-labeled": {
+      const labels = parseIssueLabels(item.labels, "trigger.labels")
+      return { kind: "linear-issue-labeled", ...(labels === undefined ? {} : { labels }) }
+    }
     case "schedule":
       return { kind: "schedule", schedule: parseSchedule(item.schedule, "trigger.schedule") }
     default:
-      return invalid("trigger.kind must be manual, schedule, pr-review-requested, pr-opened, github-issue-opened or webhook")
+      return invalid("trigger.kind must be manual, schedule, pr-review-requested, pr-opened, github-issue-opened, linear-issue-assigned, linear-issue-labeled or webhook")
   }
 }
 
@@ -210,9 +225,24 @@ function parseStep(value: unknown, where: string, runsOn: SetupRole | undefined)
   const id = typeof item.id === "string" && ID.test(item.id) ? item.id : invalid(`${where}.id must be 1-64 letters, digits, dots, dashes or underscores`)
   const title = line(item.title, `${where}.title`, 80)
   switch (item.kind) {
-    case "agent":
+    case "agent": {
       if (item.readOnly !== undefined && typeof item.readOnly !== "boolean") invalid(`${where}.readOnly must be true or false`)
-      return { id, kind: "agent", title, prompt: text(item.prompt, `${where}.prompt`, 16_000), runsOn: item.runsOn === undefined && runsOn !== undefined ? runsOn : parseRole(item.runsOn, `${where}.runsOn`), ...(item.readOnly === true ? { readOnly: true as const } : {}) }
+      let handoff: WorkflowStepHandoff | undefined
+      if (item.handoff !== undefined) {
+        const rawHandoff = record(item.handoff, `${where}.handoff`)
+        if (rawHandoff.mode !== "portable" && rawHandoff.mode !== "carryover") invalid(`${where}.handoff.mode must be portable or carryover`)
+        handoff = { mode: rawHandoff.mode }
+      }
+      return {
+        id,
+        kind: "agent",
+        title,
+        prompt: text(item.prompt, `${where}.prompt`, 16_000),
+        runsOn: item.runsOn === undefined && runsOn !== undefined ? runsOn : parseRole(item.runsOn, `${where}.runsOn`),
+        ...(item.readOnly === true ? { readOnly: true as const } : {}),
+        ...(handoff === undefined ? {} : { handoff }),
+      }
+    }
     case "setup":
       return { id, kind: "setup", title, setupId: typeof item.setupId === "string" && SETUP_ID.test(item.setupId) ? item.setupId : invalid(`${where}.setupId must name a setup`), task: text(item.task, `${where}.task`, 16_000) }
     case "roles": {
@@ -255,6 +285,8 @@ function parseStep(value: unknown, where: string, runsOn: SetupRole | undefined)
       const detail = item.detail === undefined ? undefined : text(item.detail, `${where}.detail`, 500)
       return { id, kind: "approval", title, ...(detail === undefined ? {} : { detail }) }
     }
+    case "source-sync":
+      return { id, kind: "source-sync", title, source: typeof item.source === "string" && ID.test(item.source) ? item.source : invalid(`${where}.source must be a memory source id`) }
     case "action":
       switch (item.action) {
         case "open-pr":
@@ -645,6 +677,55 @@ export function compileWorkflow(workflow: Pick<Workflow, "steps">): RunPlan {
     return out
   }
   return { version: 1, id: "workflow-run", nodes: [{ id: "workflow", kind: "sequence", children: nodes(workflow.steps) }] }
+}
+
+export interface WorkflowGraphNode {
+  readonly id: string
+  readonly kind: WorkflowStep["kind"] | "trigger"
+  readonly label: string
+  readonly readOnly?: true
+  readonly handoffMode?: "portable" | "carryover"
+}
+
+export interface WorkflowGraphEdge {
+  readonly from: string
+  readonly to: string
+  readonly kind: "next" | "retry" | "branch"
+  readonly label?: string
+}
+
+export interface WorkflowGraph {
+  readonly nodes: readonly WorkflowGraphNode[]
+  readonly edges: readonly WorkflowGraphEdge[]
+}
+
+/** Read-only DAG representation of a workflow for visual flow preview and CLI inspection. */
+export function workflowGraph(workflow: Pick<Workflow, "trigger" | "steps">): WorkflowGraph {
+  const nodes: WorkflowGraphNode[] = [{ id: "trigger", kind: "trigger", label: workflow.trigger.kind }]
+  const edges: WorkflowGraphEdge[] = []
+  let prev = "trigger"
+  for (const step of workflow.steps) {
+    nodes.push({
+      id: step.id,
+      kind: step.kind,
+      label: step.title,
+      ...(step.kind === "agent" && step.readOnly === true ? { readOnly: true as const } : {}),
+      ...(step.kind === "agent" && step.handoff !== undefined ? { handoffMode: step.handoff.mode } : {}),
+      ...(step.kind === "source-sync" ? { readOnly: true as const } : {}),
+    })
+    const prevStep = workflow.steps.find((s) => s.id === prev)
+    edges.push({
+      from: prev,
+      to: step.id,
+      kind: prevStep?.kind === "decision" ? "branch" : "next",
+      ...(prevStep?.kind === "decision" ? { label: prevStep.stopWhen === "yes" ? "no" : "yes" } : {}),
+    })
+    if (step.kind === "check" && step.retry !== undefined) {
+      edges.push({ from: step.id, to: step.retry.step, kind: "retry", label: `retry x${String(step.retry.times)}` })
+    }
+    prev = step.id
+  }
+  return { nodes, edges }
 }
 
 /** The format an agent proposes a workflow in, for a thread that is asked to. */

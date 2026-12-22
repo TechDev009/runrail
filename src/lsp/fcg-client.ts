@@ -2,6 +2,8 @@ import { spawn, type ChildProcess } from "node:child_process"
 import { existsSync, realpathSync } from "node:fs"
 import { resolve } from "node:path"
 import type {
+  CodeModeFcgAuditOptions,
+  CodeModeFcgClonesOptions,
   CodeModeFcgConflictsOptions,
   CodeModeFcgCyclesOptions,
   CodeModeFcgDeadOptions,
@@ -15,6 +17,8 @@ import type {
   CodeModeFcgImpactResult,
   CodeModeFcgOutlineOptions,
   CodeModeFcgOverlapOptions,
+  CodeModeFcgPlanOptions,
+  CodeModeFcgQueryOptions,
   CodeModeFcgRefsOptions,
   CodeModeFcgReviewOptions,
   CodeModeFcgSliceOptions,
@@ -109,9 +113,9 @@ interface McpJsonRpcResponse {
 }
 
 /**
- * Lazy persistent `fcg mcp <root>` stdio worker shared across hot read-only queries
- * (`fcg_find`, `fcg_outline`, `fcg_explore`, `fcg_impact`, `fcg_slice`) to avoid per-call
- * process spawn and graph-index reload overhead while retaining session deduplication.
+ * Lazy persistent `fcg mcp <root>` stdio worker shared across the 4-tool default MCP surface
+ * (`fcg_find`, `fcg_explore`, `fcg_impact` including `trace:`/`plan:`, and `fcg_slice` including `outline:`)
+ * to avoid per-call process spawn and graph-index reload overhead while retaining session deduplication.
  */
 class FcgMcpWorker {
   private readonly fcgBin: string
@@ -153,7 +157,7 @@ class FcgMcpWorker {
     }
     if (!this.startPromise) {
       this.startPromise = (async () => {
-        const proc = spawn(this.fcgBin, ["mcp", this.canonicalRoot], {
+        const proc = spawn(this.fcgBin, ["mcp", "--allow-analysis", this.canonicalRoot], {
           cwd: this.canonicalRoot,
           env: this.scrubbedEnv,
           stdio: ["pipe", "pipe", "ignore"],
@@ -530,13 +534,29 @@ export class FcgCliClient {
     options?: CodeModeFcgOutlineOptions,
     signal?: AbortSignal,
   ): Promise<unknown> {
-    const mcpArgs: Record<string, unknown> = { paths: [...paths], json: true }
-    if (options?.depth !== undefined) mcpArgs.depth = options.depth
-    if (options?.compact === true) mcpArgs.compact = true
-    if (options?.maxTokens !== undefined) mcpArgs.maxTokens = options.maxTokens
-
-    const text = await this.mcp.callToolText("fcg_outline", mcpArgs, signal)
-    return JSON.parse(text) as unknown
+    // fcg 0.9.0 removed standalone `fcg_outline`; use `outline[:2]:<path>` inside `fcg_slice` (max 8 spans/call).
+    const prefix = options?.depth === 2 ? "outline:2:" : "outline:"
+    const chunks: string[][] = []
+    for (let i = 0; i < paths.length; i += 8) {
+      chunks.push(paths.slice(i, i + 8).map((p) => `${prefix}${p}`))
+    }
+    if (chunks.length === 1) {
+      const mcpArgs: Record<string, unknown> = { spans: chunks[0], json: true }
+      if (options?.maxTokens !== undefined) mcpArgs.maxTokens = options.maxTokens
+      const text = await this.mcp.callToolText("fcg_slice", mcpArgs, signal)
+      return JSON.parse(text) as unknown
+    }
+    const mergedEntries: unknown[] = []
+    let lastMeta: Record<string, unknown> = {}
+    for (const spans of chunks) {
+      const mcpArgs: Record<string, unknown> = { spans, json: true }
+      if (options?.maxTokens !== undefined) mcpArgs.maxTokens = options.maxTokens
+      const text = await this.mcp.callToolText("fcg_slice", mcpArgs, signal)
+      const parsed = JSON.parse(text) as Record<string, unknown>
+      if (Array.isArray(parsed.entries)) mergedEntries.push(...parsed.entries)
+      lastMeta = parsed
+    }
+    return { ...lastMeta, entries: mergedEntries, total: mergedEntries.length }
   }
 
   async explore(
@@ -634,11 +654,16 @@ export class FcgCliClient {
     options?: { readonly maxDepth?: number },
     signal?: AbortSignal,
   ): Promise<readonly string[]> {
-    const args: string[] = ["trace", ...this.syncFlags(), "--path", this.canonicalRoot, "--json"]
-    if (options?.maxDepth !== undefined) args.push("--max-hops", String(options.maxDepth))
-    args.push("--", fromSymbol, toSymbol)
+    const mcpArgs: Record<string, unknown> = {
+      target: `trace:${fromSymbol}->${toSymbol}`,
+      json: true,
+    }
+    if (options?.maxDepth !== undefined) {
+      mcpArgs.hops = Math.min(12, Math.max(1, options.maxDepth))
+    }
 
-    const raw = await this.execJson<RawFcgTraceResponse>(args, undefined, signal)
+    const text = await this.mcp.callToolText("fcg_impact", mcpArgs, signal)
+    const raw = JSON.parse(text) as RawFcgTraceResponse
     if (!Array.isArray(raw?.paths)) return []
     return raw.paths
       .map((entry) =>
@@ -650,6 +675,68 @@ export class FcgCliClient {
           .join(" -> "),
       )
       .filter((line) => line.length > 0)
+  }
+
+  async plan(
+    target: string,
+    options?: CodeModeFcgPlanOptions,
+    signal?: AbortSignal,
+  ): Promise<unknown> {
+    const mcpArgs: Record<string, unknown> = {
+      target: `plan:${target}`,
+      mode: "plan",
+      json: true,
+    }
+    if (options?.hops !== undefined) {
+      mcpArgs.hops = Math.min(3, Math.max(1, options.hops))
+    }
+    if (options?.includeTests === true) mcpArgs.includeTests = true
+    mcpArgs.maxTokens = options?.maxTokens ?? 4000
+
+    const text = await this.mcp.callToolText("fcg_impact", mcpArgs, signal)
+    return JSON.parse(text) as unknown
+  }
+
+  async audit(
+    options?: CodeModeFcgAuditOptions,
+    signal?: AbortSignal,
+  ): Promise<unknown> {
+    const mcpArgs: Record<string, unknown> = { json: true }
+    if (options?.pathPrefix !== undefined) mcpArgs.pathPrefix = options.pathPrefix
+    if (options?.includeTests === true) mcpArgs.includeTests = true
+    if (options?.limit !== undefined) mcpArgs.limit = options.limit
+    if (options?.maxTokens !== undefined) mcpArgs.maxTokens = options.maxTokens
+
+    const text = await this.mcp.callToolText("fcg_audit", mcpArgs, signal)
+    return JSON.parse(text) as unknown
+  }
+
+  async clones(
+    options?: CodeModeFcgClonesOptions,
+    signal?: AbortSignal,
+  ): Promise<unknown> {
+    const mcpArgs: Record<string, unknown> = { json: true }
+    if (options?.pathPrefix !== undefined) mcpArgs.pathPrefix = options.pathPrefix
+    if (options?.minNodes !== undefined) mcpArgs.minNodes = options.minNodes
+    if (options?.limit !== undefined) mcpArgs.limit = options.limit
+    if (options?.maxTokens !== undefined) mcpArgs.maxTokens = options.maxTokens
+
+    const text = await this.mcp.callToolText("fcg_clones", mcpArgs, signal)
+    return JSON.parse(text) as unknown
+  }
+
+  async query(
+    pattern: string,
+    options?: CodeModeFcgQueryOptions,
+    signal?: AbortSignal,
+  ): Promise<unknown> {
+    const mcpArgs: Record<string, unknown> = { pattern, json: true }
+    if (options?.pathPrefix !== undefined) mcpArgs.pathPrefix = options.pathPrefix
+    if (options?.limit !== undefined) mcpArgs.limit = options.limit
+    if (options?.maxTokens !== undefined) mcpArgs.maxTokens = options.maxTokens
+
+    const text = await this.mcp.callToolText("fcg_query", mcpArgs, signal)
+    return JSON.parse(text) as unknown
   }
 
   async affected(ref?: string, signal?: AbortSignal): Promise<readonly string[]> {
@@ -814,6 +901,10 @@ export function createFcgCodeModeHandlers(
   | "fcgSlice"
   | "fcgSliceMany"
   | "fcgTrace"
+  | "fcgPlan"
+  | "fcgAudit"
+  | "fcgClones"
+  | "fcgQuery"
   | "fcgAffected"
   | "fcgDiff"
   | "fcgReview"
@@ -839,6 +930,10 @@ export function createFcgCodeModeHandlers(
     fcgSlice: (path, startLine, endLine, signal) => client.slice(path, startLine, endLine, signal),
     fcgSliceMany: (spans, opts, signal) => client.sliceMany(spans, opts, signal),
     fcgTrace: (fromSymbol, toSymbol, opts, signal) => client.trace(fromSymbol, toSymbol, opts, signal),
+    fcgPlan: (target, opts, signal) => client.plan(target, opts, signal),
+    fcgAudit: (opts, signal) => client.audit(opts, signal),
+    fcgClones: (opts, signal) => client.clones(opts, signal),
+    fcgQuery: (pattern, opts, signal) => client.query(pattern, opts, signal),
     fcgAffected: (ref, signal) => client.affected(ref, signal),
     fcgDiff: (opts, signal) => client.diff(opts, signal),
     fcgReview: (opts, signal) => client.review(opts, signal),

@@ -25,6 +25,9 @@ import { SuiteStore } from "./evals/suite.ts"
 import { SetupRuns, type SetupTurnRequest } from "./setups/runner.ts"
 import type { SetupAccess } from "./setups/schema.ts"
 import { nifraNotice, verificationGateAvailable } from "./nifra.ts"
+import { fcgNotice } from "./fcg.ts"
+import { launchRawCli, listRawCliPresets } from "./backend/raw-cli-launcher.ts"
+import { runAgentCliCommandAsync, type AgentCliCommand } from "./cli/agent-cli.ts"
 import { parseNewCliArgs, runNewCli } from "./starters.ts"
 import { runRunrailConsole } from "./console.ts"
 import { runRunrailTui } from "./tui.ts"
@@ -88,7 +91,7 @@ import { terminalText } from "./workbench/terminal-text.ts"
 import { type CliAccountStorage, UNANSWERED_APPROVAL, asAgentError, asVerificationName, boundedText, defaultCredentialEnvironment, digestEvents, failureFingerprint, isRecord, localMinute, parseBoundedInteger, parseBoundedNumber, parseCliProvider, parseModelCapability, terminalEvent, terminalForError, verificationStatus, verificationTimedOut, verificationTimedOutReason, verificationView } from "./cli/helpers.ts"
 export type RunrailBackendName = "replay" | "native" | "pi" | "codex" | "claude-code" | "copilot" | "opencode" | "gemini" | "goose" | "grok"
 export type RunrailVendorCli = "claude" | "codex"
-export type RunrailCommand = "run" | "pi" | "backends" | "models" | "providers" | "harnesses" | "compatibility" | "plugins" | "packages" | "serve" | "control" | "console" | "benchmark" | "mcp" | "browser-mcp" | "connectors-mcp" | "mcp-relay" | "threads-mcp" | "computer-mcp" | "images-mcp" | "login" | "logout" | "auth" | "service" | "sessions" | "export" | "doctor" | "sdk" | "eval"
+export type RunrailCommand = "run" | "pi" | "backends" | "models" | "providers" | "harnesses" | "compatibility" | "plugins" | "packages" | "serve" | "control" | "console" | "benchmark" | "mcp" | "browser-mcp" | "connectors-mcp" | "mcp-relay" | "threads-mcp" | "computer-mcp" | "images-mcp" | "login" | "logout" | "auth" | "service" | "sessions" | "export" | "doctor" | "sdk" | "eval" | "raw-cli" | "agent-cli"
 export type VerificationName = "check" | "assure" | "test"
 export type RunrailTerminalStatus =
   | "succeeded"
@@ -208,6 +211,8 @@ export interface CliOptions {
   readonly userSkills?: boolean
   /** `false` (`--no-nifra`) turns off Nifra's tools, instructions, and default check; unset leaves them to the project. */
   readonly nifra?: boolean
+  /** `false` (`--no-fcg`) turns off the first-party `fcg` MCP server and Code-Mode FCG/LSP handlers. */
+  readonly fcg?: boolean
   readonly modelSelection?: ModelSelection
   readonly modelCommand?: CommandModelOptions
   readonly budget?: RunrailBudget
@@ -260,6 +265,8 @@ export interface RunrailRunOptions {
   readonly userSkills?: boolean
   /** `false` (`--no-nifra`) turns off Nifra's tools, instructions, and default check; unset leaves them to the project. */
   readonly nifra?: boolean
+  /** `false` (`--no-fcg`) turns off the first-party `fcg` MCP server and Code-Mode FCG/LSP handlers. */
+  readonly fcg?: boolean
   readonly harnessCommand?: string
   readonly harnessArgs?: readonly string[]
   readonly harnessAuth?: HarnessAuthOptions
@@ -432,6 +439,7 @@ const folders: string[] = []
   let behaviorConfigPath: string | undefined
   let userSkills: boolean | undefined
   let nifra: boolean | undefined
+  let fcg: boolean | undefined
   let modelCommand: string | undefined
   const modelCommandArgs: string[] = []
   const modelCapabilities: ModelCapability[] = []
@@ -631,6 +639,7 @@ let authToken: string | undefined
     else if (arg === "--user-skills") userSkills = true
     else if (arg === "--no-user-skills") userSkills = false
     else if (arg === "--no-nifra") nifra = false
+    else if (arg === "--no-fcg") fcg = false
     else if (arg === "--no-default-prompt") noDefaultPrompt = true
     else if (arg === "--approval-timeout-ms") approvalTimeoutMs = parseBoundedInteger(value(), "approval-timeout-ms", 1, 86_400_000)
     else if (arg === "--max-reply-chars") maxReplyChars = parseBoundedInteger(value(), "max-reply-chars", MIN_REPLY_CHARS, MAX_REPLY_CHARS)
@@ -800,6 +809,7 @@ if (checkpoints && command !== "control") throw new Error("--checkpoints require
     ...(behaviorConfigPath === undefined ? {} : { behaviorConfigPath }),
     ...(userSkills === undefined ? {} : { userSkills }),
     ...(nifra === undefined ? {} : { nifra }),
+    ...(fcg === undefined ? {} : { fcg }),
     ...(modelCommand === undefined ? {} : { modelCommand: { command: modelCommand, args: Object.freeze([...modelCommandArgs]), ...(modelCapabilities.length === 0 ? {} : { capabilities: Object.freeze([...new Set(modelCapabilities)]) }) } }),
     ...(selectedProviderModel === undefined && quality === undefined && thinking === undefined && requiredModelCapabilities.length === 0
       ? {}
@@ -933,6 +943,7 @@ export async function runRunrail(options: RunrailRunOptions): Promise<RunrailRun
         ...(options.behaviorConfigPath === undefined ? {} : { behaviorConfigPath: options.behaviorConfigPath }),
         ...(options.userSkills === undefined ? {} : { userSkills: options.userSkills }),
         ...(options.nifra === undefined ? {} : { nifra: options.nifra }),
+      ...(options.fcg === undefined ? {} : { fcg: options.fcg }),
         provider: options.provider,
     harnessCommand: options.harnessCommand,
     harnessArgs: options.harnessArgs,
@@ -963,6 +974,8 @@ export async function runRunrail(options: RunrailRunOptions): Promise<RunrailRun
   const snapshot = session.snapshot
   const nifra = nifraNotice(session.nifraUse())
   if (nifra !== undefined) options.onNotice?.(nifra)
+  const fcg = fcgNotice(session.fcgUse())
+  if (fcg !== undefined) options.onNotice?.(fcg)
   const events: RunrailEvent[] = []
   let seq = 0
   const add = (event: Omit<RunrailEvent, "seq">): void => {
@@ -2132,6 +2145,7 @@ async function runCliHeadless(options: CliOptions, saved?: OpenCliSession): Prom
       behaviorConfigPath: options.behaviorConfigPath,
       ...(options.userSkills === undefined ? {} : { userSkills: options.userSkills }),
       ...(options.nifra === undefined ? {} : { nifra: options.nifra }),
+      ...(options.fcg === undefined ? {} : { fcg: options.fcg }),
       provider: options.provider,
     harnessCommand: options.harnessCommand,
     harnessArgs: options.harnessArgs,
@@ -2172,6 +2186,8 @@ Run work
   claude      Run Claude Code with its native CLI, unchanged
   codex       Run Codex with its native CLI, unchanged
   new         Start an app from a starter: runrail new <dir> [--starter nifra|vite|next|empty]
+  raw-cli     Opt-in terminal-only launcher (no approvals, no evidence): list | run <preset|cmd> --allow-no-approvals-no-evidence
+  agent-cli   Structured JSON commands for agents (workflows, setups, worktrees, ui.action)
 
 Sessions (run and console save each one unless --no-session)
   --continue      With run or console: carry on the latest session in --cwd
@@ -2263,6 +2279,14 @@ export async function runCliMain(argv: readonly string[] = process.argv.slice(2)
       const stop = new AbortController()
       process.once("SIGINT", () => stop.abort())
       process.exitCode = await runNewCli(parseNewCliArgs(argv.slice(1)), { out: (line) => console.log(line), note: (line) => console.error(line), signal: stop.signal })
+      return
+    }
+    if (argv[0] === "raw-cli") {
+      process.exitCode = await runRawCliSubcommand(argv.slice(1))
+      return
+    }
+    if (argv[0] === "agent-cli") {
+      process.exitCode = await runAgentCliSubcommand(argv.slice(1))
       return
     }
     const plan: CliSessionPlan = await prepareCliSession(argv)
@@ -2365,6 +2389,7 @@ export async function runCliMain(argv: readonly string[] = process.argv.slice(2)
           behaviorConfigPath: options.behaviorConfigPath,
           ...(options.userSkills === undefined ? {} : { userSkills: options.userSkills }),
           ...(options.nifra === undefined ? {} : { nifra: options.nifra }),
+      ...(options.fcg === undefined ? {} : { fcg: options.fcg }),
           provider: options.provider,
           harnessCommand: options.harnessCommand,
           harnessArgs: options.harnessArgs,
@@ -2424,6 +2449,7 @@ export async function runCliMain(argv: readonly string[] = process.argv.slice(2)
           ...(options.behaviorConfigPath === undefined ? {} : { behaviorConfigPath: options.behaviorConfigPath }),
           ...(options.userSkills === undefined ? {} : { userSkills: options.userSkills }),
           ...(options.nifra === undefined ? {} : { nifra: options.nifra }),
+      ...(options.fcg === undefined ? {} : { fcg: options.fcg }),
           provider: options.provider,
           harnessCommand: options.harnessCommand,
           harnessArgs: options.harnessArgs,
@@ -2513,6 +2539,7 @@ export async function runCliMain(argv: readonly string[] = process.argv.slice(2)
           behaviorConfigPath: options.behaviorConfigPath,
           ...(options.userSkills === undefined ? {} : { userSkills: options.userSkills }),
           ...(options.nifra === undefined ? {} : { nifra: options.nifra }),
+      ...(options.fcg === undefined ? {} : { fcg: options.fcg }),
           provider: options.provider,
           harnessCommand: options.harnessCommand,
           harnessArgs: options.harnessArgs,
@@ -2574,4 +2601,90 @@ function readTokenFile(path: string): string {
   if (!info.isFile() || info.size > 1_024) throw new Error("token-file must be a small regular file")
   if (process.platform !== "win32" && (info.mode & 0o077) !== 0) throw new Error("token-file must not be readable by other users (chmod 600)")
   return readFileSync(path, "utf8").trim()
+}
+
+const AGENT_CLI_COMMANDS = new Set<AgentCliCommand["command"]>([
+  "workflow.validate",
+  "workflow.graph",
+  "workflow.compile",
+  "setup.validate",
+  "ui.action",
+  "worktree.list",
+  "worktree.create",
+  "worktree.remove",
+])
+
+async function runRawCliSubcommand(argv: readonly string[]): Promise<number> {
+  const action = argv[0]
+  if (action === "list") {
+    const json = argv.includes("--json")
+    const presets = listRawCliPresets()
+    if (json) console.log(JSON.stringify(presets, null, 2))
+    else {
+      for (const preset of presets) {
+        console.log(`${preset.id}\t${preset.command}\tapprovals=${preset.approvals}\tevidence=${preset.evidenceTier}\topt-in-required`)
+      }
+    }
+    return 0
+  }
+  if (action !== "run" || argv[1] === undefined) {
+    throw new Error("usage: runrail raw-cli list [--json] | runrail raw-cli run <preset|command> --allow-no-approvals-no-evidence [--cwd <path>] [-- <args...>]")
+  }
+  const target = argv[1]
+  let cwd: string | undefined
+  let optIn = false
+  const extraArgs: string[] = []
+  let passthrough = false
+  for (let i = 2; i < argv.length; i += 1) {
+    const arg = argv[i]!
+    if (passthrough) {
+      extraArgs.push(arg)
+      continue
+    }
+    if (arg === "--") {
+      passthrough = true
+      continue
+    }
+    if (arg === "--allow-no-approvals-no-evidence") optIn = true
+    else if (arg === "--cwd") {
+      const next = argv[i + 1]
+      if (next === undefined) throw new Error("--cwd requires a value")
+      cwd = resolve(next)
+      i += 1
+    } else throw new Error(`unknown raw-cli option: ${arg} (use -- before target arguments)`)
+  }
+  const result = await launchRawCli({
+    target,
+    args: extraArgs,
+    ...(cwd === undefined ? {} : { cwd }),
+    optInNoApprovalsNoEvidence: optIn,
+  })
+  return result.exitCode
+}
+
+async function runAgentCliSubcommand(argv: readonly string[]): Promise<number> {
+  const command = argv[0]
+  if (command === undefined || !AGENT_CLI_COMMANDS.has(command as AgentCliCommand["command"])) {
+    throw new Error(`usage: runrail agent-cli <${[...AGENT_CLI_COMMANDS].join("|")}> [--input <json>]`)
+  }
+  let rawInput = "{}"
+  for (let i = 1; i < argv.length; i += 1) {
+    const arg = argv[i]!
+    if (arg === "--input") {
+      const next = argv[i + 1]
+      if (next === undefined) throw new Error("--input requires a JSON value")
+      rawInput = next
+      i += 1
+    } else throw new Error(`unknown agent-cli option: ${arg}`)
+  }
+  let input: unknown
+  try {
+    input = JSON.parse(rawInput)
+  } catch {
+    console.log(JSON.stringify({ ok: false, command, error: { code: "CLI_INVALID", message: "--input must be valid JSON" } }))
+    return 2
+  }
+  const result = await runAgentCliCommandAsync({ command: command as AgentCliCommand["command"], input })
+  console.log(JSON.stringify(result, null, 2))
+  return result.ok ? 0 : 1
 }

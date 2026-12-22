@@ -586,3 +586,20 @@ test("unified workflows: templates, eval eligibility, roles step, task input, pe
   expect(idDone.notices).toEqual([{ stepId: "n", text: "Triaged #11" }])
   expect(JSON.stringify(idDone.notices)).not.toContain("rm -rf")
 })
+
+test("a step with a handoff is given what the earlier agent steps answered, and one without is not", async () => {
+  const definition = workflow([
+    { id: "plan", kind: "agent", title: "Plan", prompt: "Plan it.", runsOn: role },
+    { id: "build", kind: "agent", title: "Build", prompt: "Build it.", runsOn: role, handoff: { mode: "portable" } },
+    { id: "other", kind: "agent", title: "Other", prompt: "Start fresh.", runsOn: role },
+    { id: "review", kind: "agent", title: "Review", prompt: "Review it.", runsOn: role, handoff: { mode: "portable" } },
+  ])
+  const { runs, prompts } = await harness(definition, ["1. Edit a.ts", "Edited a.ts", "Nothing to do", "Looks right"])
+  const { runId } = await runs.start("wf")
+  await waitFor(runs, runId, (status) => status.state === "succeeded")
+  expect(prompts[0]).not.toContain("earlier steps")
+  expect(prompts[1]).toContain("## Plan\n\n1. Edit a.ts")
+  expect(prompts[2]).not.toContain("1. Edit a.ts")
+  expect(prompts[3]).toContain("## Plan\n\n1. Edit a.ts")
+  expect(prompts[3]).toContain("## Build\n\nEdited a.ts")
+})

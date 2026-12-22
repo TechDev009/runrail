@@ -257,7 +257,7 @@ describe("CodeModeSDK lsp.* RPC dispatch", () => {
     }
   })
 
-  test("live smoke test against built fcg 0.6.0 binary when available", async () => {
+  test("live smoke test against built fcg 0.9.0 binary when available", async () => {
     const candidates = [
       process.env.RUNRAIL_FCG_BIN,
       resolve(process.cwd(), "../fast code graph/target/release/fcg"),
@@ -273,11 +273,29 @@ describe("CodeModeSDK lsp.* RPC dispatch", () => {
       const hits = (await dispatchCodeModeRpc("fcg.find", ["resolveFcgBinary", { limit: 5 }], stubPolicy, handle.handlers, proposals)) as readonly { path: string }[]
       expect(hits.some((hit) => hit.path.includes("fcg-lsp-client.ts"))).toBe(true)
 
+      const outlined = (await dispatchCodeModeRpc("fcg.outline", [["src/lsp/fcg-lsp-client.ts"], { depth: 2 }], stubPolicy, handle.handlers, proposals)) as { entries?: unknown[] }
+      expect(Array.isArray(outlined.entries)).toBe(true)
+
       const explored = (await dispatchCodeModeRpc("fcg.explore", ["FcgLspClient", { maxEntries: 2, maxTokens: 400 }], stubPolicy, handle.handlers, proposals)) as { text: string }
       expect(explored.text.length).toBeGreaterThan(0)
 
       const sliced = (await dispatchCodeModeRpc("fcg.slice", ["src/lsp/fcg-lsp-client.ts", 1, 5], stubPolicy, handle.handlers, proposals)) as string
       expect(sliced).toContain("node:fs")
+
+      const traced = (await dispatchCodeModeRpc("fcg.trace", ["createDefaultCodeModeHandlers", "resolveFcgBinary", { maxDepth: 4 }], stubPolicy, handle.handlers, proposals)) as readonly string[]
+      expect(Array.isArray(traced)).toBe(true)
+
+      const planned = (await dispatchCodeModeRpc("fcg.plan", ["resolveFcgBinary", { hops: 2 }], stubPolicy, handle.handlers, proposals)) as { target?: string }
+      expect(typeof planned.target).toBe("string")
+
+      const audited = (await dispatchCodeModeRpc("fcg.audit", [{ pathPrefix: "src/lsp", limit: 10 }], stubPolicy, handle.handlers, proposals)) as { files_scanned?: number }
+      expect(typeof audited.files_scanned).toBe("number")
+
+      const cloned = (await dispatchCodeModeRpc("fcg.clones", [{ pathPrefix: "src/lsp", limit: 5 }], stubPolicy, handle.handlers, proposals)) as { files_scanned?: number }
+      expect(typeof cloned.files_scanned).toBe("number")
+
+      const queried = (await dispatchCodeModeRpc("fcg.query", ["resolveFcgBinary($ENV)", { pathPrefix: "src/lsp", limit: 10 }], stubPolicy, handle.handlers, proposals)) as { files_scanned?: number }
+      expect(typeof queried.files_scanned).toBe("number")
 
       const preview = (await dispatchCodeModeRpc(
         "fcg.editBatch",
