@@ -4,6 +4,11 @@ All notable changes to Runrail will be documented here.
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-25
+
+- No engine changes. The version matches Runrail Desktop 0.9.0, whose release
+  builds the engine tag of the same name.
+
 ## [0.8.0] - 2026-12-22
 
 - Add first-party Fast Code Graph (`fcg`) support: native sessions get its
