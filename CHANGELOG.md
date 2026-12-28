@@ -4,6 +4,11 @@ All notable changes to Runrail will be documented here.
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-28
+
+- No engine changes. The version matches Runrail Desktop 0.10.0, whose release
+  builds the engine tag of the same name.
+
 ## [0.9.0] - 2026-12-25
 
 - No engine changes. The version matches Runrail Desktop 0.9.0, whose release
